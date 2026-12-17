@@ -6,6 +6,7 @@ import { content, REPO_URL } from '../content.js'
 
 const { tr } = inject('site')
 const hero = content.hero
+const latestApkUrl = `https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-debug.apk`
 </script>
 
 <template>
@@ -17,7 +18,7 @@ const hero = content.hero
         <h1>{{ tr(hero.titleA) }} <span class="gradient-text">{{ tr(hero.titleB) }}</span></h1>
         <p class="lead">{{ tr(hero.lead) }}</p>
         <div class="hero-cta">
-          <a class="btn btn-primary btn-large" href="#download">
+          <a class="btn btn-primary btn-large" :href="latestApkUrl" target="_blank" rel="noopener">
             <Icon name="download" :size="20" />
             {{ tr(hero.primary) }}
           </a>
