@@ -12,7 +12,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 |---|---|
 | Repository inspection | Empty directory before start (no existing code). Clean multi-module project created. |
 | Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
-| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 204 unique tests, 0 failures, 0 skipped** (29 test classes; measured from XML reports). |
+| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 210 unique tests, 0 failures, 0 skipped** (30 test classes; measured from XML reports). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
@@ -21,8 +21,9 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Real OBD adapter / vehicle | **Not performed** (no hardware). |
 | Android Auto / Desktop Head Unit | **Performed manually on Android 15 (API 35) emulator with Android Auto 18.0.664264 and Desktop Head Unit 2.0**: Road Copilot listed and launched from the Android Auto launcher, NavigationTemplate inactive/compact/full surfaces, navigation started from a saved route (host ETA card, route/vehicle/curve/hazard rendering, live updates), arrival finalisation, and host-initiated stop (`onStopNavigation`, NavigationService stopped, trip persisted). 2 Android Auto defects found and fixed (minCarApiLevel metadata location; surface text clipping/overlap). Real head unit not tested. |
 | Live network providers | Nominatim search, OSRM routing, OpenFreeMap map tiles/style and Open-Meteo weather refresh exercised live on the emulator; remaining providers tested with fixtures/fake HTTP client. |
-| Portugal national offline pack | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` builds a self-contained Portugal pack from the official Geofabrik extract (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 turn restrictions, compact 103.1 MiB CSR graph, embedded 11.0 MiB own vector basemap; ~54 MB zip, ~120 MB installed). App download/install/update verified from a local HTTP server; local basemap renders mainland + islands; offline A* Lisbon→Porto 310.8 km / 2 h 43 min + alternative 317.9 km (549 maneuvers); route start analysis and active navigation work geometry-based in ~4 s; offline (Wi-Fi/data disabled) map load and local route planning verified. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 current release adding the generated Portugal national offline pack (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt). |
+| Portugal / European national offline packs | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` generalized for all 53 Geofabrik Europe entries (countries + Azores/Alps/DACH/Britain–Ireland), generic Natural Earth selection by actual feature geometry, `includesTracks` rally packs and catalog-driven URLs. Portugal v1.0.4 stats retained (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 restrictions, 103.1 MiB graph, ~54 MB zip). Emulator: catalog search/filter, Andorra rally pack download from local HTTP server (`rally-andorra.zip`), coexistence with Portugal, local basemap rendering with track/paved classes, stale-GPS focus and offline route planning/active navigation with Rally mode. |
+| European maps / Rally mode | **Implemented and unit-tested**: 53-entry `EuropePackCatalog` with accent-insensitive search, standard/rally URLs and configurable base URL; multi-map `NationalPackManager` and routing/basemap pack selection; Rally mode weighting in both offline routers (unpaved/track ×1 vs paved motorway/trunk ×8, primary/secondary ×5, tertiary ×3.5, local ×2.5), snapshot persistence, UI badge/caution and Settings switch. Differential dirt-vs-paved route selection verified by unit tests in `OfflineRouterTest` and `CompactNationalGraphTest`; emulator UI download + rally route planning verified. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 current release adding European map selection and Rally mode (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
 
 ## Phases
 
@@ -326,6 +327,52 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   polygons beyond the land outline; mapped OSM hazard tags/speed limits are not included in the
   default national pack (geometry-only analysis); pack updates require a full re-download/re-generation;
   release CI pack build takes several minutes.
+
+### Phase 17 — European map selection and Rally mode — COMPLETE (unit tests + build + partial emulator verification)
+- Generalised `tools/build_national_pack.py` from Portugal-only to any Geofabrik Europe extract: generic
+  graph region/source labels, configurable `--source-url`/`--source-label`/`--focus-box`, canonical
+  Geofabrik paths, `--include-tracks` for local/service/track classes (rally packs), generic embedded
+  basemap with Natural Earth features selected by actual vertices (prevents overseas/antimeridian
+  bbox false positives), road colours for local/track classes, generic corridor source label, and
+  `includesTracks` in `manifest.json`.
+- Added `tools/europe_regions.json` (53 entries: European countries/territories plus Azores, Alps,
+  DACH, Britain–Ireland) and generated `EuropePackCatalog` with accent-insensitive search, region/slug
+  lookup, standard/rally asset names and URLs (Portugal standard stays on its own latest-release URL,
+  other maps use the configurable `europePackBaseUrl`; rally packs are `rally-<slug>.zip`). Added
+  `.github/workflows/europe-maps.yml` (`workflow_dispatch`: comma-separated slugs or `all`, variant
+  `standard`/`rally`/`both`, publishes assets + checksums to the `maps-europe` release).
+- Multi-map app support: `NationalPackManager` keyed by region id (independent placeholder/install/
+  cancel/delete per map, `includesTracks` detection on update), `OfflineRegionManager` redownload/update
+  routing per region and bounding-box selection across installed national packs (skipping packs that
+  cannot cover the endpoints), generic manifest parsing and source detection; *Mapas offline* now has
+  a searchable European map catalog with installed filter, rally-pack switch, per-map download/retry/
+  cancel/update/replace-with-rally actions and installed-rally detection; Settings has the European
+  package base URL; `NavigationScreen` selects the smallest installed pack covering position/route,
+  shows the active offline map name and focuses the pack when the stale GPS fix is outside its bounds.
+- Rally mode: `AppSettings.rallyMode` (DataStore) + Settings switch; `RallyRouting` cost multipliers
+  (>=1 so A* heuristic remains admissible) applied in `OfflineRouter` and `CompactNationalRouter`;
+  `RouteRequest`/`Route` carry `rallyMode`, offline snapshots persist it, `avoidUnpaved` is ignored in
+  rally mode, routing prefers offline graphs and skips automatic route ranking, online fallback shows
+  an explicit notice that online providers do not guarantee track preference, and Navigation shows a
+  persistent RALLY MODE badge with a caution about track condition/traversability/legality.
+- Tests added: `EuropePackCatalogTest` (coverage, canonical Geofabrik paths, accent/slug search,
+  standard/rally URL construction, unknown lookups), rally differential tests in `OfflineRouterTest`
+  and `CompactNationalGraphTest` (paved vs dirt track graph selects pavement normally and track in
+  rally mode; compact track class 15), manifest `includesTracks` assertions. **210 unique tests, 30
+  classes, 0 failures; debug and release APKs build.**
+- Emulator verification (Android 15 API 35 x86_64, debug APK): catalog shows 53 maps with search and
+  installed filter; Andorra rally pack downloaded from local HTTP server (`GET /rally-andorra.zip 200`),
+  installed as `Andorra (rally)` with 102,511 directed segments and `includesTracks=true`, coexisting
+  with the existing Portugal pack; local basemap rendered Andorra with paved/primary/track colours;
+  stale GPS outside the pack correctly focused Andorra bounds; Rally mode toggle persisted, Navigation
+  showed the RALLY MODE banner and planned/started an offline route (`Rota offline (grafo local)`,
+  `Rally: caminhos de terra`) in the active navigation screen. Differential track-vs-paved path choice
+  was verified by unit tests (parallel paved/track graphs) rather than a manual emulator pair.
+- Limitations: standard Portugal pack remains the only pre-built asset in the latest release; other
+  European standard/rally packs must be generated by the workflow (or locally) and published to the
+  configured base URL; large-country rally packs can be very large; cross-border routing between
+  separate country packs is not merged automatically; rally mode only expresses a preference and does
+  not guarantee track conditions/legality; online providers do not implement rally preference.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

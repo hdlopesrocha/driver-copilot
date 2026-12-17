@@ -44,6 +44,7 @@ data class Route(
     val avoidTolls: Boolean = false,
     val avoidHighways: Boolean = false,
     val avoidUnpaved: Boolean = false,
+    val rallyMode: Boolean = false,
     val isOffline: Boolean = false,
     val dataSource: String = providerId,
 )
@@ -58,6 +59,7 @@ data class RouteRequest(
     val avoidTolls: Boolean = false,
     val avoidHighways: Boolean = false,
     val avoidUnpaved: Boolean = false,
+    val rallyMode: Boolean = false,
     val alternatives: Boolean = true,
     val language: String = "pt-PT",
 )

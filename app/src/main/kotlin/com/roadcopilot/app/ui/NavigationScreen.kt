@@ -156,8 +156,28 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     val intelligenceLive by vm.intelligenceLive.collectAsStateWithLifecycle()
     val offlineRegions by vm.offlineRegions.collectAsStateWithLifecycle()
 
-    val nationalRegion = offlineRegions.firstOrNull {
-        it.regionType == "NATIONAL" && it.downloadStatus == "COMPLETED" && it.mapDataStatus == "COMPLETED" && it.graphPath != null
+    val lastKnownPoint = remember(offlineRegions) {
+        runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
+    }
+    val nationalRegion = remember(offlineRegions, navUi.destination, navUi.route, lastKnownPoint) {
+        val packs = offlineRegions.filter {
+            it.regionType == "NATIONAL" && it.downloadStatus == "COMPLETED" && it.mapDataStatus == "COMPLETED" && it.graphPath != null
+        }
+        if (packs.isEmpty()) return@remember null
+        fun contains(region: com.roadcopilot.database.OfflineRegionEntity, point: GeoPoint?): Boolean =
+            point != null && point.latitude in region.south..region.north && point.longitude in region.west..region.east
+        val routeGeometry = navUi.route?.geometry.orEmpty()
+        val origin = routeGeometry.firstOrNull() ?: lastKnownPoint
+        val destination = navUi.destination
+        val midpoint = if (routeGeometry.size >= 2) routeGeometry[routeGeometry.size / 2] else null
+        fun smallestCovering(a: GeoPoint?, b: GeoPoint?): com.roadcopilot.database.OfflineRegionEntity? =
+            packs.filter { contains(it, a) && (b == null || contains(it, b)) }
+                .minByOrNull { (it.north - it.south) * (it.east - it.west) }
+        smallestCovering(origin, destination)
+            ?: smallestCovering(lastKnownPoint, null)
+            ?: smallestCovering(destination, null)
+            ?: smallestCovering(midpoint, null)
+            ?: packs.maxByOrNull { it.lastUpdate ?: it.downloadDate ?: 0L }
     }
     val nationalDir = remember(nationalRegion?.graphPath) { nationalRegion?.graphPath?.let { File(it).parentFile } }
     val nationalManifest = remember(nationalDir?.absolutePath) {
@@ -237,14 +257,16 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 
     var localFocusVersion by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(styleLoaded, useLocalBasemap, nationalManifest?.version) {
+    LaunchedEffect(styleLoaded, useLocalBasemap, nationalManifest?.version, nationalDir?.absolutePath) {
         if (!styleLoaded || !useLocalBasemap || nationalManifest == null) return@LaunchedEffect
-        if (localFocusVersion == nationalManifest.version) return@LaunchedEffect
-        localFocusVersion = nationalManifest.version
+        val focusKey = "${nationalDir?.absolutePath}:${nationalManifest.version}"
+        if (localFocusVersion == focusKey) return@LaunchedEffect
+        localFocusVersion = focusKey
         val map = mapRef ?: return@LaunchedEffect
         val last = runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
         val hasRoute = navUi.route != null || navUi.plannedRoutes.isNotEmpty()
-        if (last == null && !hasRoute) {
+        val lastInsidePack = last != null && nationalManifest.bounds.contains(last)
+        if ((last == null || !lastInsidePack) && !hasRoute) {
             val box = nationalManifest.focus ?: nationalManifest.bounds
             runCatching { map.moveCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(box.north, box.east, box.south, box.west), 40)) }
         }
@@ -312,6 +334,17 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                 if (!styleLoaded) {
                     Text(if (mapError) "Não foi possível carregar o estilo do mapa. A navegação e a análise continuam a funcionar." else "A carregar o mapa base… (sem Internet os tiles podem não carregar; a análise da rota continua disponível)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (settings.rallyMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StatusBadge("RALLY MODE", Color(0xFFB300))
+                        Text(
+                            if (useLocalBasemap) "Caminhos de terra preferidos · mapa: ${nationalRegion?.name ?: "offline"}"
+                            else "Caminhos de terra preferidos · requer mapas offline com trilhos",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text("Rally mode escolhe caminhos de terra sempre que possível; confirme sempre as condições, a transitabilidade e a legalidade dos trilhos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (!navUi.active) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Pesquisar destino") }, modifier = Modifier.weight(1f), singleLine = true)
@@ -345,6 +378,7 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 StatusBadge(if (navUi.offlineRouteUsed) "Rota offline (grafo local)" else "Rota online (${selected.providerId})", if (navUi.offlineRouteUsed) Color(0xFF39D98A) else MaterialTheme.colorScheme.primary)
                                 StatusBadge("${selected.steps.size} manobras", MaterialTheme.colorScheme.primary)
+                                if (selected.rallyMode) StatusBadge("Rally: caminhos de terra", Color(0xFFB300))
                             }
                             if (ranking != null) {
                                 val selectedScore = ranking.ranked.firstOrNull { it.routeId == "plan-${navUi.selectedRouteIndex}" }
@@ -463,7 +497,7 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             }
             Box(modifier = Modifier.weight(1f))
             AttributionFooter(
-                if (useLocalBasemap) "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa base offline: pacote nacional (Natural Earth + OSM)"
+                if (useLocalBasemap) "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa base offline: ${nationalRegion?.name ?: "pacote nacional"} (Natural Earth + OSM)"
                 else "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa: MapLibre" + if (styleLoaded) "" else " (base indisponível)",
             )
         }

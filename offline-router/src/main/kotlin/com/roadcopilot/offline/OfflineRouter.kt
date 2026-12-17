@@ -101,7 +101,7 @@ class OfflineRouter(
     private fun edgeAllowed(edge: GraphEdge, request: RouteRequest): Boolean {
         if (request.avoidTolls && edge.toll) return false
         if (request.avoidHighways && (edge.roadClass == "motorway" || edge.roadClass == "trunk" || edge.roadClass.endsWith("_link"))) return false
-        if (request.avoidUnpaved && edge.paved == false) return false
+        if (request.avoidUnpaved && !request.rallyMode && edge.paved == false) return false
         return true
     }
 
@@ -145,7 +145,8 @@ class OfflineRouter(
                 if (!turnAllowed(current.key.nodeId, current.key.incomingWayId, edge.wayId)) continue
                 val nextPoint = graph.nodes[edge.to] ?: continue
                 val turnPenalty = if (current.key.incomingWayId != 0L && current.key.incomingWayId != edge.wayId) TURN_PENALTY_SECONDS else 0.0
-                val edgeTime = edge.distanceMeters / (edge.speedKmh / 3.6)
+                val rallyFactor = if (request.rallyMode) RallyRouting.multiplier(edge.paved, edge.roadClass) else 1.0
+                val edgeTime = edge.distanceMeters / (edge.speedKmh / 3.6) * rallyFactor
                 val nextKey = StateKey(edge.to, edge.wayId)
                 val tentative = best + edgeTime + turnPenalty
                 val existing = gScore[nextKey]
@@ -243,7 +244,7 @@ class OfflineRouter(
             providerId = "offline", profile = RoutingProfile.CAR, geometry = coordinates, distanceMeters = distance,
             durationSeconds = duration, steps = steps, attribution = "© OpenStreetMap contributors (ODbL)",
             avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways, avoidUnpaved = request.avoidUnpaved,
-            isOffline = true, dataSource = "Offline road graph" + if (graph.regionName.isNotBlank()) " (${graph.regionName})" else "",
+            rallyMode = request.rallyMode, isOffline = true, dataSource = "Offline road graph" + if (graph.regionName.isNotBlank()) " (${graph.regionName})" else "",
         )
     }
 

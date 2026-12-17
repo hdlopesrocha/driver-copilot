@@ -238,8 +238,9 @@ class NavigationSessionManager @Inject constructor(
 
     private fun routeRequest(origin: GeoPoint, destination: GeoPoint, settings: AppSettings, language: String): RouteRequest = RouteRequest(
         origin = origin, destination = destination, profile = RoutingProfile.fromKey(settings.routingProfile),
-        avoidTolls = settings.avoidTolls, avoidHighways = settings.avoidHighways, avoidUnpaved = settings.avoidUnpaved,
-        alternatives = true, language = language,
+        avoidTolls = settings.avoidTolls, avoidHighways = settings.avoidHighways,
+        avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
+        rallyMode = settings.rallyMode, alternatives = true, language = language,
     )
 
     /** Calculates routes using the configured online provider and/or offline downloaded graphs. */
@@ -248,17 +249,19 @@ class NavigationSessionManager @Inject constructor(
         val language = container.activePolicy.language
         val request = routeRequest(origin, destination, settings, language)
         val offlineGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
+        val rallyNotice = if (settings.rallyMode) " Rally mode: caminhos de terra preferidos." else ""
+        val rallyOnlineNotice = if (settings.rallyMode) "Rally mode: o fornecedor online não garante preferência por caminhos de terra; descarregue mapas offline com trilhos." else null
         var notice: String? = null
         if (!online) {
             val response = container.offlineRoutingProvider.route(request).getOrElse { e ->
                 error("Sem ligação à Internet e não foi possível calcular a rota com os mapas offline: ${e.message}")
             }
-            return Triple(response, true, "Rota calculada offline com os dados descarregados.")
+            return Triple(response, true, "Rota calculada offline com os dados descarregados.$rallyNotice")
         }
-        val preferOffline = settings.offlineFirst && offlineGraphAvailable
+        val preferOffline = (settings.offlineFirst || settings.rallyMode) && offlineGraphAvailable
         if (preferOffline) {
             val offlineResult = container.offlineRoutingProvider.route(request)
-            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "Rota calculada localmente com os mapas offline.")
+            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "Rota calculada localmente com os mapas offline.$rallyNotice")
         }
         val provider = onlineProvider(settings)
         val onlineResult = provider.route(request)
@@ -270,12 +273,15 @@ class NavigationSessionManager @Inject constructor(
                     notice = "O servidor de rotas não aplicou algumas preferências de exclusão (portagens/autoestradas)."
                 }
             }
+            if (rallyOnlineNotice != null) {
+                notice = listOfNotNull(notice, rallyOnlineNotice).joinToString(" ")
+            }
             return Triple(onlineResult.getOrThrow(), false, notice)
         }
         val onlineError = onlineResult.exceptionOrNull()
         if (offlineGraphAvailable) {
             val offlineResult = container.offlineRoutingProvider.route(request)
-            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "O serviço online falhou; rota calculada offline.")
+            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "O serviço online falhou; rota calculada offline.$rallyNotice")
         }
         throw IllegalStateException("Não foi possível calcular a rota: ${onlineError?.message ?: "erro desconhecido"}")
     }
@@ -287,12 +293,14 @@ class NavigationSessionManager @Inject constructor(
             return
         }
         _ui.update { it.copy(planning = true, error = null, notice = null, destination = destination, destinationName = name, plannedRoutes = emptyList(), route = null, analysis = null) }
+        var rallyModeActive = false
         runCatching {
             val settings = container.settingsRepository.current()
+            rallyModeActive = settings.rallyMode
             calculateRoutes(origin, destination, settings)
         }.onSuccess { (response, offlineUsed, notice) ->
             val routes = listOf(response.primary) + response.alternatives
-            val ranking = computeRouteRanking(routes)
+            val ranking = if (rallyModeActive) null else computeRouteRanking(routes)
             val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()?.takeIf { it in routes.indices } ?: 0
             _ui.update {
                 it.copy(
@@ -408,7 +416,7 @@ class NavigationSessionManager @Inject constructor(
         runCatching {
             val now = container.time.nowMillis()
             var snapshotPath: String? = null
-            if (request != null) snapshotPath = runCatching { container.snapshotStore.save(routeId, request, now) }.getOrNull()
+            if (request != null) snapshotPath = runCatching { container.snapshotStore.save(routeId, request, now, rallyMode = route.rallyMode) }.getOrNull()
             val geometryJson = GeometryJson.encode(route.geometry)
             val stepsJson = buildString {
                 append("[")
@@ -508,7 +516,7 @@ class NavigationSessionManager @Inject constructor(
             this.destinationName = destinationName
             this.destinationPoint = destination
             persistRouteAndAnalysis(route, routeId, destinationName, request, analysis)
-            container.snapshotStore.snapshotFile(routeId).let { if (request != null && !it.exists()) runCatching { container.snapshotStore.save(routeId, request!!, container.time.nowMillis()) } }
+            container.snapshotStore.snapshotFile(routeId).let { if (request != null && !it.exists()) runCatching { container.snapshotStore.save(routeId, request!!, container.time.nowMillis(), rallyMode = route.rallyMode) } }
 
             activeRoute = route; activeAnalysis = analysis; activeRouteId = routeId
             tracker = RouteTracker(routeId, route.geometry, route.steps)

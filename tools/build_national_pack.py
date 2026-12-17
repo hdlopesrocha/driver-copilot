@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build the Road Copilot Portugal national offline pack from an official Geofabrik OSM extract.
+"""Build a Road Copilot European national offline pack from an official Geofabrik OSM extract.
 
 Produces a ZIP containing:
   - manifest.json
-  - graph.rcgraph (GraphCodec v1 binary, compatible with roadcopilot-offline-router)
-  - corridor/index.json + corridor/cell_*.json.gz (OsmCorridor cells for offline route analysis)
-  - basemap/style.json + basemap/*.geojson (own simplified offline basemap, no MapLibre tile limits)
+  - graph.rcn (compact CSR graph compatible with roadcopilot-offline-router)
+  - optional corridor/index.json + corridor/cell_*.json.gz (OsmCorridor cells for offline route analysis)
+  - basemap/style.json (own simplified offline vector basemap, no MapLibre tile limits)
+
+Use ``--include-tracks`` to include local roads, service roads and track/dirt paths for rally mode.
 
 Usage:
   python3 tools/build_national_pack.py \
@@ -40,7 +42,7 @@ except ImportError:  # pragma: no cover
 PACK_FORMAT = 1
 PACK_ID = "national-portugal"
 PACK_NAME = "Portugal (pacote nacional)"
-DEFAULT_SOURCE_URL = "https://download.geofabrik.de/europe/portugal-latest.osm.pbf"
+DEFAULT_SOURCE_URL = "https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf"
 NATURAL_EARTH_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson"
 NATURAL_EARTH_CACHE = Path(__file__).resolve().parent / ".cache" / "ne_50m_admin_0_countries.geojson"
 
@@ -74,6 +76,7 @@ MAJOR_CLASSES.update({c + "_link" for c in list(MAJOR_CLASSES)})
 LOCAL_CLASSES = {"unclassified", "residential", "living_street", "service", "road"}
 # The national routing graph contains the classified national/regional road network.
 ROUTING_CLASSES = MAJOR_CLASSES | {"tertiary", "tertiary_link"}
+ACTIVE_CLASSES = set(ROUTING_CLASSES)
 ROUTING_CLASS_CODES = {
     "motorway": 0, "motorway_link": 1, "trunk": 2, "trunk_link": 3,
     "primary": 4, "primary_link": 5, "secondary": 6, "secondary_link": 7,
@@ -248,7 +251,7 @@ class WayRelationPass:
                 self.way_count += 1
                 tags = to_tags(obj.tags)
                 highway = tags.get("highway")
-                if highway not in ROUTING_CLASSES or not is_drivable(tags):
+                if highway not in ACTIVE_CLASSES or not is_drivable(tags):
                     continue
                 node_ids = tuple(n.ref for n in obj.nodes)
                 if len(node_ids) < 2:
@@ -346,6 +349,8 @@ def write_compact_graph(
     restrictions: list[dict],
     now_millis: int,
     log,
+    region_name: str = "Portugal",
+    source_label: str = "geofabrik-portugal",
 ) -> dict:
     """Writes graph.rcn: a compact CSR national graph for memory-friendly on-device loading."""
     way_points: dict[int, list[tuple[int, tuple[float, float]]]] = {}
@@ -444,8 +449,8 @@ def write_compact_graph(
         w(COMPACT_MAGIC)
         w(struct.pack(">i", 1))
         w(struct.pack(">q", now_millis))
-        w(write_string_bytes("Portugal"))
-        w(write_string_bytes("geofabrik-portugal"))
+        w(write_string_bytes(region_name))
+        w(write_string_bytes(source_label))
         w(struct.pack(">dddd", bounds["south"], bounds["west"], bounds["north"], bounds["east"]))
         w(struct.pack(">i", len(way_ids)))
         chunk = 100_000
@@ -498,6 +503,7 @@ def write_corridor(
     node_tags: dict[int, dict[str, str]],
     restrictions: list[dict],
     log,
+    source_label: str = "geofabrik-portugal",
 ) -> dict:
     corridor_dir = out_dir / "corridor"
     corridor_dir.mkdir(parents=True, exist_ok=True)
@@ -545,7 +551,7 @@ def write_corridor(
         if not wids and not nids and not restr:
             continue
         payload = {
-            "source": "geofabrik-portugal",
+            "source": source_label,
             "ways": [
                 {
                     "id": wid,
@@ -637,21 +643,71 @@ def write_geojson_layer(path: Path, ways: dict[int, dict], way_points: dict[int,
     return features, size
 
 
-def fetch_natural_earth(cache: Path) -> list[dict]:
+def geometry_bounds(geometry: dict | None) -> tuple[float, float, float, float] | None:
+    if not geometry:
+        return None
+    coords = geometry.get("coordinates")
+    min_lat = min_lon = float("inf")
+    max_lat = max_lon = float("-inf")
+
+    def visit(node) -> None:
+        nonlocal min_lat, min_lon, max_lat, max_lon
+        if not isinstance(node, (list, tuple)):
+            return
+        if node and isinstance(node[0], (int, float)) and len(node) >= 2:
+            lon, lat = float(node[0]), float(node[1])
+            min_lat = min(min_lat, lat); max_lat = max(max_lat, lat)
+            min_lon = min(min_lon, lon); max_lon = max(max_lon, lon)
+            return
+        for child in node:
+            visit(child)
+
+    visit(coords)
+    if min_lat == float("inf"):
+        return None
+    return min_lat, min_lon, max_lat, max_lon
+
+
+def fetch_natural_earth(cache: Path, bounds: dict | None = None) -> list[dict]:
     if not cache.exists():
         cache.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(NATURAL_EARTH_URL, headers={"User-Agent": "RoadCopilot-pack-builder/1.0"})
         with urllib.request.urlopen(req, timeout=90) as r:
             cache.write_bytes(r.read())
     data = json.loads(cache.read_text())
-    # Keep countries around Portugal (Iberia + neighbours) so the basemap also renders land across borders.
-    selected = []
-    for feat in data.get("features", []):
-        props = feat.get("properties", {})
-        iso = props.get("ISO_A3") or props.get("ADM0_A3")
-        name = props.get("ADMIN") or props.get("NAME")
-        if iso == "PRT" or name == "Portugal" or iso in {"ESP", "FRA", "AND", "MAR", "GIB"}:
-            selected.append(feat)
+    features = data.get("features", [])
+    if not bounds:
+        return features
+    # Include the pack's own countries and neighbours so the basemap renders land across borders.
+    # Test actual feature vertices instead of only outer bounding boxes: countries with overseas
+    # territories or antimeridian spans (US, Russia, France, Netherlands) have huge bboxes that
+    # would otherwise falsely intersect a small European extract.
+    pad = 4.0
+    south = bounds["south"] - pad; north = bounds["north"] + pad
+    west = bounds["west"] - pad; east = bounds["east"] + pad
+
+    def has_point_inside(geometry: dict | None) -> bool:
+        found = False
+
+        def visit(node) -> None:
+            nonlocal found
+            if found or not isinstance(node, (list, tuple)):
+                return
+            if node and isinstance(node[0], (int, float)) and len(node) >= 2:
+                lon, lat = float(node[0]), float(node[1])
+                if south <= lat <= north and west <= lon <= east:
+                    found = True
+                return
+            for child in node:
+                visit(child)
+                if found:
+                    return
+
+        if geometry:
+            visit(geometry.get("coordinates"))
+        return found
+
+    selected = [feat for feat in features if has_point_inside(feat.get("geometry"))]
     return selected
 
 
@@ -660,10 +716,12 @@ def write_basemap(
     ways: dict[int, dict],
     way_points: dict[int, list[tuple[float, float]]],
     log,
+    region_label: str = "Portugal",
+    bounds: dict | None = None,
 ) -> dict:
     base = out_dir / "basemap"
     base.mkdir(parents=True, exist_ok=True)
-    countries = fetch_natural_earth(NATURAL_EARTH_CACHE)
+    countries = fetch_natural_earth(NATURAL_EARTH_CACHE, bounds)
     land = {"type": "FeatureCollection", "features": countries}
     groups: dict[str, list] = defaultdict(list)
     line_count = 0
@@ -671,7 +729,7 @@ def write_basemap(
     for way_id in sorted(ways):
         tags = ways[way_id]["tags"]
         highway = tags.get("highway")
-        if highway not in ROUTING_CLASSES:
+        if highway not in ACTIVE_CLASSES:
             continue
         pts = way_points.get(way_id)
         if not pts or len(pts) < 2:
@@ -682,23 +740,23 @@ def write_basemap(
         groups[highway].append([[round(lon, 5), round(lat, 5)] for lat, lon in simp])
         line_count += 1
         total_points += len(simp)
-    major_features = [
+    road_features = [
         {"type": "Feature", "properties": {"class": cls}, "geometry": {"type": "MultiLineString", "coordinates": lines}}
         for cls, lines in sorted(groups.items())
     ]
     style = {
         "version": 8,
-        "name": "Road Copilot Portugal Offline",
+        "name": f"Road Copilot {region_label} Offline",
         "sources": {
-            "pt-land": {"type": "geojson", "data": land},
-            "pt-major": {"type": "geojson", "data": {"type": "FeatureCollection", "features": major_features}},
+            "rc-land": {"type": "geojson", "data": land},
+            "rc-roads": {"type": "geojson", "data": {"type": "FeatureCollection", "features": road_features}},
         },
         "layers": [
-            {"id": "background", "type": "background", "paint": {"background-color": "#b9d8e8"}},
-            {"id": "pt-land-fill", "type": "fill", "source": "pt-land", "paint": {"fill-color": "#f1eee3"}},
-            {"id": "pt-land-outline", "type": "line", "source": "pt-land", "paint": {"line-color": "#a9b8c0", "line-width": 0.8}},
+            {"id": "rc-background", "type": "background", "paint": {"background-color": "#b9d8e8"}},
+            {"id": "rc-land-fill", "type": "fill", "source": "rc-land", "paint": {"fill-color": "#f1eee3"}},
+            {"id": "rc-land-outline", "type": "line", "source": "rc-land", "paint": {"line-color": "#a9b8c0", "line-width": 0.8}},
             {
-                "id": "pt-major-roads", "type": "line", "source": "pt-major",
+                "id": "rc-roads", "type": "line", "source": "rc-roads",
                 "layout": {"line-cap": "round", "line-join": "round"},
                 "paint": {
                     "line-color": ["match", ["get", "class"],
@@ -706,7 +764,10 @@ def write_basemap(
                                    "trunk", "#e18b3c", "trunk_link", "#e18b3c",
                                    "primary", "#e7a24b", "primary_link", "#e7a24b",
                                    "secondary", "#e8ba70", "secondary_link", "#e8ba70",
-                                   "tertiary", "#e9d3a3", "tertiary_link", "#e9d3a3", "#d0c0a0"],
+                                   "tertiary", "#e9d3a3", "tertiary_link", "#e9d3a3",
+                                   "residential", "#f2ecd9", "living_street", "#f2ecd9",
+                                   "unclassified", "#e2d8bd", "road", "#d8cdb0",
+                                   "service", "#c9bfa5", "track", "#8d6e63", "#d0c0a0"],
                     "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.45, 7, 0.8, 10, 1.5, 14, 3.0, 17, 6.0],
                 },
             },
@@ -714,7 +775,7 @@ def write_basemap(
     }
     style_path = base / "style.json"
     style_path.write_text(json.dumps(style, separators=(",", ":"), ensure_ascii=False))
-    log(f"basemap style: {style_path.stat().st_size / (1024 * 1024):.2f} MiB, {line_count} lines in {len(major_features)} classes, {total_points} points")
+    log(f"basemap style: {style_path.stat().st_size / (1024 * 1024):.2f} MiB, {line_count} lines in {len(road_features)} classes, {total_points} points, {len(countries)} land features")
     return {
         "style": "basemap/style.json",
         "layers": [],
@@ -753,7 +814,13 @@ def main() -> int:
     ap.add_argument("--id", default=PACK_ID)
     ap.add_argument("--version", default=None)
     ap.add_argument("--with-corridor", action="store_true", help="Also emit gzip-JSON OsmCorridor cells for offline route analysis (large; disabled by default)")
+    ap.add_argument("--source-url", default=DEFAULT_SOURCE_URL)
+    ap.add_argument("--source-label", default=None)
+    ap.add_argument("--focus-box", default=None, help="Optional initial map focus: south,west,north,east")
+    ap.add_argument("--include-tracks", action="store_true", help="Include track/service/local roads in the graph/basemap (rally-capable; much larger)")
     args = ap.parse_args()
+    if args.include_tracks:
+        ACTIVE_CLASSES.update({"unclassified", "residential", "living_street", "service", "road", "track"})
     pbf = os.path.abspath(args.pbf)
     out_dir = Path(args.out_dir).resolve()
     zip_path = Path(args.zip).resolve()
@@ -785,9 +852,11 @@ def main() -> int:
 
     now_millis = int(time.time() * 1000)
     version = args.version or time.strftime("osm-%Y%m%d")
-    graph_info = write_compact_graph(out_dir, wr.ways, wr.drivable_ids, np.coords, restrictions, now_millis, log)
+    graph_name = args.name.split(" (")[0].strip() or args.name
+    graph_source_label = "geofabrik-" + args.id.removeprefix("national-")
+    graph_info = write_compact_graph(out_dir, wr.ways, wr.drivable_ids, np.coords, restrictions, now_millis, log, region_name=graph_name, source_label=graph_source_label)
     if args.with_corridor:
-        corridor_info = write_corridor(out_dir, wr.ways, wr.drivable_ids, np.coords, np.node_tags, restrictions, log)
+        corridor_info = write_corridor(out_dir, wr.ways, wr.drivable_ids, np.coords, np.node_tags, restrictions, log, source_label=graph_source_label)
     else:
         corridor_info = {"index": None, "cells": 0}
 
@@ -797,21 +866,21 @@ def main() -> int:
         pts = [np.coords[n] for n in way["node_ids"] if n in np.coords]
         if len(pts) >= 2:
             way_points[wid] = pts
-    basemap_info = write_basemap(out_dir, wr.ways, way_points, log)
-
     bounds = graph_info["bounds"]
+    basemap_info = write_basemap(out_dir, wr.ways, way_points, log, region_label=graph_name, bounds=bounds)
     manifest = {
         "format": PACK_FORMAT,
         "id": args.id,
         "name": args.name,
         "version": version,
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "source": "Geofabrik Portugal OSM extract (portugal-latest.osm.pbf)",
-        "sourceUrl": DEFAULT_SOURCE_URL,
+        "source": args.source_label or f"Geofabrik {args.name} (OSM)",
+        "sourceUrl": args.source_url,
+        "includesTracks": bool(args.include_tracks),
         "license": "ODbL 1.0",
         "attribution": "© OpenStreetMap contributors · Dados ODbL 1.0 · Fronteiras: Natural Earth (domínio público)",
         "bounds": bounds,
-        "focus": PORTUGAL_FOCUS,
+        "focus": (dict(zip(("south", "west", "north", "east"), map(float, args.focus_box.split(",")))) if args.focus_box else (PORTUGAL_FOCUS if args.id == "national-portugal" else bounds)),
         "graph": {
             "file": graph_info["file"], "format": graph_info["format"],
             "sha256": graph_info["sha256"], "bytes": graph_info["bytes"],

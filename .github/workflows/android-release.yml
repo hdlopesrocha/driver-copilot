@@ -64,7 +64,7 @@ jobs:
       - name: Build Portugal national offline pack
         run: |
           curl -L --fail --retry 5 --retry-delay 10 -o /tmp/portugal-latest.osm.pbf \
-            https://download.geofabrik.de/europe/portugal-latest.osm.pbf
+            https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf
           python3 -m venv /tmp/pack-venv
           /tmp/pack-venv/bin/pip install --quiet osmium
           mkdir -p build/national-pack
@@ -96,8 +96,13 @@ jobs:
             ## Assets
             - `app-debug.apk` — debug build, ready to sideload for testing (debug signature).
             - `app-release-unsigned.apk` — release build, unsigned; sign it with your own keystore before installing.
-            - `portugal-national-pack.zip` — self-contained Portugal offline pack (Geofabrik/OSM classified road graph, offline route-analysis cells and own simplified vector basemap), downloaded by the app from *Mapas offline → Mapa de Portugal inteiro*.
+            - `portugal-national-pack.zip` — self-contained Portugal offline pack (Geofabrik/OSM classified road graph and own simplified vector basemap), downloadable from *Mapas offline → Mapas da Europa*.
             - `SHA256SUMS.txt` — SHA-256 checksums for the APKs and the national pack.
+
+            ## European offline maps and Rally mode
+            - *Mapas offline* now lists 53 European Geofabrik extracts (countries plus Azores/Alps/DACH/Britain–Ireland aggregates); users choose which maps to download, update, cancel or delete, and several countries can be installed simultaneously with automatic pack selection for routing and the local basemap.
+            - The `.github/workflows/europe-maps.yml` workflow (Actions → *European offline maps* → Run workflow) builds and attaches additional standard (`pack-<slug>.zip`) and rally/tracks (`rally-<slug>.zip`) packs to the `maps-europe` release; the package base URL is configurable in Settings.
+            - Rally mode (Settings → Navegação e encaminhamento) prefers unpaved/track roads in the offline A* routers; rally packs built with `--include-tracks` add local/service/track edges to the compact graph and basemap. Always verify track conditions and legality.
 
             Verify downloads with `sha256sum -c SHA256SUMS.txt`.
 

@@ -221,7 +221,7 @@ class OfflineRegionManager(
     suspend fun cancelRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
-        if (region.regionType == "NATIONAL") { nationalPackManager.cancel(); return }
+        if (region.regionType == "NATIONAL") { nationalPackManager.cancel(regionId); return }
         dao.upsertRegion(region.copy(downloadStatus = "CANCELLED", mapDataStatus = if (region.includeMapTiles) "CANCELLED" else "NOT_REQUESTED"))
         dao.setActiveTaskStatus(regionId, "CANCELLED")
         engine().deleteLocalFiles(regionId)
@@ -231,7 +231,7 @@ class OfflineRegionManager(
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
         if (region.regionType == "NATIONAL") {
-            nationalPackManager.startDownload(engine().settingsRepository.current().nationalPackUrl).getOrThrow()
+            startNationalRedownload(region)
             return
         }
         if (region.downloadStatus !in setOf("FAILED", "PAUSED")) return
@@ -245,7 +245,7 @@ class OfflineRegionManager(
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
         if (region.regionType == "NATIONAL") {
-            nationalPackManager.startDownload(engine().settingsRepository.current().nationalPackUrl).getOrThrow()
+            startNationalRedownload(region)
             return
         }
         dao.upsertRegion(region.copy(downloadStatus = "QUEUED", errorMessage = null, integrityStatus = "UNVERIFIED", dataVersion = region.dataVersion + "+updating"))
@@ -253,11 +253,22 @@ class OfflineRegionManager(
         engine().enqueue(regionId, replace = true)
     }
 
+    private suspend fun startNationalRedownload(region: OfflineRegionEntity) {
+        val settings = engine().settingsRepository.current()
+        val manifest = nationalPackManager.installedManifest(region.regionId)
+        val rally = manifest?.includesTracks == true ||
+            (manifest == null && region.source.contains("Rally", ignoreCase = true))
+        val url = EuropePackCatalog.urlForRegion(region.regionId, settings, rally)
+            ?: error("Mapa europeu sem URL configurado no catálogo.")
+        val name = EuropePackCatalog.forRegionId(region.regionId)?.name ?: region.name
+        nationalPackManager.startDownload(region.regionId, name, url, includesTracks = rally).getOrThrow()
+    }
+
     /** Deletes a region, its database rows, local files and offline map pack. */
     suspend fun deleteRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId)
-        if (region?.regionType == "NATIONAL") nationalPackManager.delete() else engine().deleteLocalFiles(regionId)
+        if (region?.regionType == "NATIONAL") nationalPackManager.delete(regionId) else engine().deleteLocalFiles(regionId)
         dao.deleteTasks(regionId)
         dao.deleteRegion(regionId)
     }
@@ -317,11 +328,11 @@ class OfflineRoutingProvider(
     @Volatile private var cachedCompactKey: String? = null
     @Volatile private var cachedCompactGraph: CompactNationalGraph? = null
 
-    suspend fun loadNationalGraph(): CompactNationalGraph? = withContext(Dispatchers.Default) {
-        val dao = db.offlineDao()
-        val region = dao.getRegions().firstOrNull {
-            it.regionType == "NATIONAL" && it.routingDataStatus == "COMPLETED" && it.graphPath != null && File(it.graphPath).exists()
-        } ?: return@withContext null
+    private suspend fun nationalRegions(): List<OfflineRegionEntity> = db.offlineDao().getRegions().filter {
+        it.regionType == "NATIONAL" && it.routingDataStatus == "COMPLETED" && it.graphPath != null && File(it.graphPath).exists()
+    }
+
+    private suspend fun loadNationalGraph(region: OfflineRegionEntity): CompactNationalGraph? = withContext(Dispatchers.Default) {
         val key = "${region.regionId}:${region.graphChecksum}"
         cachedCompactGraph?.let { if (cachedCompactKey == key) return@withContext it }
         try {
@@ -329,7 +340,7 @@ class OfflineRoutingProvider(
             cachedCompactKey = key; cachedCompactGraph = graph
             graph
         } catch (e: Exception) {
-            runCatching { dao.upsertRegion(region.copy(integrityStatus = "CORRUPTED", routingDataStatus = "CORRUPTED", errorMessage = "Dados offline corrompidos: ${e.message}")) }
+            runCatching { db.offlineDao().upsertRegion(region.copy(integrityStatus = "CORRUPTED", routingDataStatus = "CORRUPTED", errorMessage = "Dados offline corrompidos: ${e.message}")) }
             null
         }
     }
@@ -366,16 +377,42 @@ class OfflineRoutingProvider(
         merged
     }
 
-    suspend fun hasOfflineGraph(): Boolean = loadNationalGraph() != null || loadMergedGraph() != null
+    suspend fun hasOfflineGraph(): Boolean {
+        if (nationalRegions().isNotEmpty()) return true
+        return loadMergedGraph() != null
+    }
 
     override suspend fun route(request: RouteRequest): Result<RouteResponse> = withContext(Dispatchers.Default) {
         runCatching {
-            val national = loadNationalGraph()
-            if (national != null) {
-                val result = CompactNationalRouter(national).route(request).getOrThrow()
-                return@runCatching RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = id)
+            val nationals = nationalRegions()
+            if (nationals.isNotEmpty()) {
+                fun score(region: OfflineRegionEntity): Int {
+                    val box = BoundingBox(region.south, region.west, region.north, region.east)
+                    val hasOrigin = box.contains(request.origin)
+                    val hasDestination = box.contains(request.destination)
+                    return when {
+                        hasOrigin && hasDestination -> 0
+                        hasOrigin || hasDestination -> 1
+                        else -> 2
+                    }
+                }
+                val ordered = nationals.map { it to score(it) }.sortedBy { it.second }
+                var lastError: Throwable? = null
+                if (ordered.first().second <= 1) {
+                    for ((region, regionScore) in ordered) {
+                        if (regionScore > 1) continue
+                        val graph = loadNationalGraph(region) ?: continue
+                        val result = CompactNationalRouter(graph).route(request)
+                        if (result.isSuccess) {
+                            val r = result.getOrThrow()
+                            return@runCatching RouteResponse(primary = r.route, alternatives = r.alternatives, providerId = id)
+                        }
+                        lastError = result.exceptionOrNull() ?: lastError
+                    }
+                }
+                if (lastError != null && loadMergedGraph() == null) throw lastError
             }
-            val graph = loadMergedGraph() ?: error("Sem dados de navegação offline. Descarregue uma região em Mapas offline.")
+            val graph = loadMergedGraph() ?: error("Sem dados de navegação offline. Descarregue uma região ou mapa europeu em Mapas offline.")
             val result = OfflineRouter(graph).route(request).getOrThrow()
             RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = id)
         }

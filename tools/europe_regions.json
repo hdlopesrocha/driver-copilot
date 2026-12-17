@@ -1,0 +1,479 @@
+[
+  {
+    "slug": "albania",
+    "name": "Albânia",
+    "regionId": "national-albania",
+    "assetName": "pack-albania.zip",
+    "rallyAssetName": "rally-albania.zip",
+    "geofabrikPath": "europe/albania/albania-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/albania/albania-latest.osm.pbf"
+  },
+  {
+    "slug": "germany",
+    "name": "Alemanha",
+    "regionId": "national-germany",
+    "assetName": "pack-germany.zip",
+    "rallyAssetName": "rally-germany.zip",
+    "geofabrikPath": "europe/germany/germany-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf"
+  },
+  {
+    "slug": "alps",
+    "name": "Alpes",
+    "regionId": "national-alps",
+    "assetName": "pack-alps.zip",
+    "rallyAssetName": "rally-alps.zip",
+    "geofabrikPath": "europe/alps/alps-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/alps/alps-latest.osm.pbf"
+  },
+  {
+    "slug": "andorra",
+    "name": "Andorra",
+    "regionId": "national-andorra",
+    "assetName": "pack-andorra.zip",
+    "rallyAssetName": "rally-andorra.zip",
+    "geofabrikPath": "europe/andorra/andorra-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/andorra/andorra-latest.osm.pbf"
+  },
+  {
+    "slug": "azores",
+    "name": "Açores",
+    "regionId": "national-azores",
+    "assetName": "pack-azores.zip",
+    "rallyAssetName": "rally-azores.zip",
+    "geofabrikPath": "europe/azores/azores-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/azores/azores-latest.osm.pbf"
+  },
+  {
+    "slug": "belarus",
+    "name": "Bielorrússia",
+    "regionId": "national-belarus",
+    "assetName": "pack-belarus.zip",
+    "rallyAssetName": "rally-belarus.zip",
+    "geofabrikPath": "europe/belarus/belarus-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/belarus/belarus-latest.osm.pbf"
+  },
+  {
+    "slug": "bulgaria",
+    "name": "Bulgária",
+    "regionId": "national-bulgaria",
+    "assetName": "pack-bulgaria.zip",
+    "rallyAssetName": "rally-bulgaria.zip",
+    "geofabrikPath": "europe/bulgaria/bulgaria-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/bulgaria/bulgaria-latest.osm.pbf"
+  },
+  {
+    "slug": "belgium",
+    "name": "Bélgica",
+    "regionId": "national-belgium",
+    "assetName": "pack-belgium.zip",
+    "rallyAssetName": "rally-belgium.zip",
+    "geofabrikPath": "europe/belgium/belgium-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/belgium/belgium-latest.osm.pbf"
+  },
+  {
+    "slug": "bosnia-herzegovina",
+    "name": "Bósnia e Herzegovina",
+    "regionId": "national-bosnia-herzegovina",
+    "assetName": "pack-bosnia-herzegovina.zip",
+    "rallyAssetName": "rally-bosnia-herzegovina.zip",
+    "geofabrikPath": "europe/bosnia-herzegovina/bosnia-herzegovina-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/bosnia-herzegovina/bosnia-herzegovina-latest.osm.pbf"
+  },
+  {
+    "slug": "cyprus",
+    "name": "Chipre",
+    "regionId": "national-cyprus",
+    "assetName": "pack-cyprus.zip",
+    "rallyAssetName": "rally-cyprus.zip",
+    "geofabrikPath": "europe/cyprus/cyprus-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/cyprus/cyprus-latest.osm.pbf"
+  },
+  {
+    "slug": "czech-republic",
+    "name": "Chéquia",
+    "regionId": "national-czech-republic",
+    "assetName": "pack-czech-republic.zip",
+    "rallyAssetName": "rally-czech-republic.zip",
+    "geofabrikPath": "europe/czech-republic/czech-republic-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/czech-republic/czech-republic-latest.osm.pbf"
+  },
+  {
+    "slug": "croatia",
+    "name": "Croácia",
+    "regionId": "national-croatia",
+    "assetName": "pack-croatia.zip",
+    "rallyAssetName": "rally-croatia.zip",
+    "geofabrikPath": "europe/croatia/croatia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/croatia/croatia-latest.osm.pbf"
+  },
+  {
+    "slug": "dach",
+    "name": "DACH (Alemanha, Áustria e Suíça)",
+    "regionId": "national-dach",
+    "assetName": "pack-dach.zip",
+    "rallyAssetName": "rally-dach.zip",
+    "geofabrikPath": "europe/dach/dach-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/dach/dach-latest.osm.pbf"
+  },
+  {
+    "slug": "denmark",
+    "name": "Dinamarca",
+    "regionId": "national-denmark",
+    "assetName": "pack-denmark.zip",
+    "rallyAssetName": "rally-denmark.zip",
+    "geofabrikPath": "europe/denmark/denmark-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/denmark/denmark-latest.osm.pbf"
+  },
+  {
+    "slug": "slovakia",
+    "name": "Eslováquia",
+    "regionId": "national-slovakia",
+    "assetName": "pack-slovakia.zip",
+    "rallyAssetName": "rally-slovakia.zip",
+    "geofabrikPath": "europe/slovakia/slovakia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/slovakia/slovakia-latest.osm.pbf"
+  },
+  {
+    "slug": "slovenia",
+    "name": "Eslovénia",
+    "regionId": "national-slovenia",
+    "assetName": "pack-slovenia.zip",
+    "rallyAssetName": "rally-slovenia.zip",
+    "geofabrikPath": "europe/slovenia/slovenia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/slovenia/slovenia-latest.osm.pbf"
+  },
+  {
+    "slug": "spain",
+    "name": "Espanha",
+    "regionId": "national-spain",
+    "assetName": "pack-spain.zip",
+    "rallyAssetName": "rally-spain.zip",
+    "geofabrikPath": "europe/spain/spain-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/spain/spain-latest.osm.pbf"
+  },
+  {
+    "slug": "estonia",
+    "name": "Estónia",
+    "regionId": "national-estonia",
+    "assetName": "pack-estonia.zip",
+    "rallyAssetName": "rally-estonia.zip",
+    "geofabrikPath": "europe/estonia/estonia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/estonia/estonia-latest.osm.pbf"
+  },
+  {
+    "slug": "finland",
+    "name": "Finlândia",
+    "regionId": "national-finland",
+    "assetName": "pack-finland.zip",
+    "rallyAssetName": "rally-finland.zip",
+    "geofabrikPath": "europe/finland/finland-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/finland/finland-latest.osm.pbf"
+  },
+  {
+    "slug": "france",
+    "name": "França",
+    "regionId": "national-france",
+    "assetName": "pack-france.zip",
+    "rallyAssetName": "rally-france.zip",
+    "geofabrikPath": "europe/france/france-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/france/france-latest.osm.pbf"
+  },
+  {
+    "slug": "georgia",
+    "name": "Geórgia",
+    "regionId": "national-georgia",
+    "assetName": "pack-georgia.zip",
+    "rallyAssetName": "rally-georgia.zip",
+    "geofabrikPath": "europe/georgia/georgia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/georgia/georgia-latest.osm.pbf"
+  },
+  {
+    "slug": "great-britain",
+    "name": "Grã-Bretanha",
+    "regionId": "national-great-britain",
+    "assetName": "pack-great-britain.zip",
+    "rallyAssetName": "rally-great-britain.zip",
+    "geofabrikPath": "europe/great-britain/great-britain-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/great-britain/great-britain-latest.osm.pbf"
+  },
+  {
+    "slug": "britain-and-ireland",
+    "name": "Grã-Bretanha e Irlanda",
+    "regionId": "national-britain-and-ireland",
+    "assetName": "pack-britain-and-ireland.zip",
+    "rallyAssetName": "rally-britain-and-ireland.zip",
+    "geofabrikPath": "europe/britain-and-ireland/britain-and-ireland-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/britain-and-ireland/britain-and-ireland-latest.osm.pbf"
+  },
+  {
+    "slug": "greece",
+    "name": "Grécia",
+    "regionId": "national-greece",
+    "assetName": "pack-greece.zip",
+    "rallyAssetName": "rally-greece.zip",
+    "geofabrikPath": "europe/greece/greece-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/greece/greece-latest.osm.pbf"
+  },
+  {
+    "slug": "guernsey-jersey",
+    "name": "Guernsey e Jersey",
+    "regionId": "national-guernsey-jersey",
+    "assetName": "pack-guernsey-jersey.zip",
+    "rallyAssetName": "rally-guernsey-jersey.zip",
+    "geofabrikPath": "europe/guernsey-jersey/guernsey-jersey-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/guernsey-jersey/guernsey-jersey-latest.osm.pbf"
+  },
+  {
+    "slug": "hungary",
+    "name": "Hungria",
+    "regionId": "national-hungary",
+    "assetName": "pack-hungary.zip",
+    "rallyAssetName": "rally-hungary.zip",
+    "geofabrikPath": "europe/hungary/hungary-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/hungary/hungary-latest.osm.pbf"
+  },
+  {
+    "slug": "isle-of-man",
+    "name": "Ilha de Man",
+    "regionId": "national-isle-of-man",
+    "assetName": "pack-isle-of-man.zip",
+    "rallyAssetName": "rally-isle-of-man.zip",
+    "geofabrikPath": "europe/isle-of-man/isle-of-man-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/isle-of-man/isle-of-man-latest.osm.pbf"
+  },
+  {
+    "slug": "faroe-islands",
+    "name": "Ilhas Faroé",
+    "regionId": "national-faroe-islands",
+    "assetName": "pack-faroe-islands.zip",
+    "rallyAssetName": "rally-faroe-islands.zip",
+    "geofabrikPath": "europe/faroe-islands/faroe-islands-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/faroe-islands/faroe-islands-latest.osm.pbf"
+  },
+  {
+    "slug": "ireland-and-northern-ireland",
+    "name": "Irlanda e Irlanda do Norte",
+    "regionId": "national-ireland-and-northern-ireland",
+    "assetName": "pack-ireland-and-northern-ireland.zip",
+    "rallyAssetName": "rally-ireland-and-northern-ireland.zip",
+    "geofabrikPath": "europe/ireland-and-northern-ireland/ireland-and-northern-ireland-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/ireland-and-northern-ireland/ireland-and-northern-ireland-latest.osm.pbf"
+  },
+  {
+    "slug": "iceland",
+    "name": "Islândia",
+    "regionId": "national-iceland",
+    "assetName": "pack-iceland.zip",
+    "rallyAssetName": "rally-iceland.zip",
+    "geofabrikPath": "europe/iceland/iceland-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/iceland/iceland-latest.osm.pbf"
+  },
+  {
+    "slug": "italy",
+    "name": "Itália",
+    "regionId": "national-italy",
+    "assetName": "pack-italy.zip",
+    "rallyAssetName": "rally-italy.zip",
+    "geofabrikPath": "europe/italy/italy-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/italy/italy-latest.osm.pbf"
+  },
+  {
+    "slug": "kosovo",
+    "name": "Kosovo",
+    "regionId": "national-kosovo",
+    "assetName": "pack-kosovo.zip",
+    "rallyAssetName": "rally-kosovo.zip",
+    "geofabrikPath": "europe/kosovo/kosovo-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/kosovo/kosovo-latest.osm.pbf"
+  },
+  {
+    "slug": "latvia",
+    "name": "Letónia",
+    "regionId": "national-latvia",
+    "assetName": "pack-latvia.zip",
+    "rallyAssetName": "rally-latvia.zip",
+    "geofabrikPath": "europe/latvia/latvia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/latvia/latvia-latest.osm.pbf"
+  },
+  {
+    "slug": "liechtenstein",
+    "name": "Listenstaine",
+    "regionId": "national-liechtenstein",
+    "assetName": "pack-liechtenstein.zip",
+    "rallyAssetName": "rally-liechtenstein.zip",
+    "geofabrikPath": "europe/liechtenstein/liechtenstein-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/liechtenstein/liechtenstein-latest.osm.pbf"
+  },
+  {
+    "slug": "lithuania",
+    "name": "Lituânia",
+    "regionId": "national-lithuania",
+    "assetName": "pack-lithuania.zip",
+    "rallyAssetName": "rally-lithuania.zip",
+    "geofabrikPath": "europe/lithuania/lithuania-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/lithuania/lithuania-latest.osm.pbf"
+  },
+  {
+    "slug": "luxembourg",
+    "name": "Luxemburgo",
+    "regionId": "national-luxembourg",
+    "assetName": "pack-luxembourg.zip",
+    "rallyAssetName": "rally-luxembourg.zip",
+    "geofabrikPath": "europe/luxembourg/luxembourg-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/luxembourg/luxembourg-latest.osm.pbf"
+  },
+  {
+    "slug": "macedonia",
+    "name": "Macedónia do Norte",
+    "regionId": "national-macedonia",
+    "assetName": "pack-macedonia.zip",
+    "rallyAssetName": "rally-macedonia.zip",
+    "geofabrikPath": "europe/macedonia/macedonia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/macedonia/macedonia-latest.osm.pbf"
+  },
+  {
+    "slug": "malta",
+    "name": "Malta",
+    "regionId": "national-malta",
+    "assetName": "pack-malta.zip",
+    "rallyAssetName": "rally-malta.zip",
+    "geofabrikPath": "europe/malta/malta-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/malta/malta-latest.osm.pbf"
+  },
+  {
+    "slug": "moldova",
+    "name": "Moldávia",
+    "regionId": "national-moldova",
+    "assetName": "pack-moldova.zip",
+    "rallyAssetName": "rally-moldova.zip",
+    "geofabrikPath": "europe/moldova/moldova-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/moldova/moldova-latest.osm.pbf"
+  },
+  {
+    "slug": "montenegro",
+    "name": "Montenegro",
+    "regionId": "national-montenegro",
+    "assetName": "pack-montenegro.zip",
+    "rallyAssetName": "rally-montenegro.zip",
+    "geofabrikPath": "europe/montenegro/montenegro-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/montenegro/montenegro-latest.osm.pbf"
+  },
+  {
+    "slug": "monaco",
+    "name": "Mónaco",
+    "regionId": "national-monaco",
+    "assetName": "pack-monaco.zip",
+    "rallyAssetName": "rally-monaco.zip",
+    "geofabrikPath": "europe/monaco/monaco-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/monaco/monaco-latest.osm.pbf"
+  },
+  {
+    "slug": "norway",
+    "name": "Noruega",
+    "regionId": "national-norway",
+    "assetName": "pack-norway.zip",
+    "rallyAssetName": "rally-norway.zip",
+    "geofabrikPath": "europe/norway/norway-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/norway/norway-latest.osm.pbf"
+  },
+  {
+    "slug": "netherlands",
+    "name": "Países Baixos",
+    "regionId": "national-netherlands",
+    "assetName": "pack-netherlands.zip",
+    "rallyAssetName": "rally-netherlands.zip",
+    "geofabrikPath": "europe/netherlands/netherlands-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/netherlands/netherlands-latest.osm.pbf"
+  },
+  {
+    "slug": "poland",
+    "name": "Polónia",
+    "regionId": "national-poland",
+    "assetName": "pack-poland.zip",
+    "rallyAssetName": "rally-poland.zip",
+    "geofabrikPath": "europe/poland/poland-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/poland/poland-latest.osm.pbf"
+  },
+  {
+    "slug": "portugal",
+    "name": "Portugal",
+    "regionId": "national-portugal",
+    "assetName": "portugal-national-pack.zip",
+    "rallyAssetName": "rally-portugal.zip",
+    "geofabrikPath": "europe/portugal/portugal-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf"
+  },
+  {
+    "slug": "united-kingdom",
+    "name": "Reino Unido",
+    "regionId": "national-united-kingdom",
+    "assetName": "pack-united-kingdom.zip",
+    "rallyAssetName": "rally-united-kingdom.zip",
+    "geofabrikPath": "europe/united-kingdom/united-kingdom-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/united-kingdom/united-kingdom-latest.osm.pbf"
+  },
+  {
+    "slug": "romania",
+    "name": "Roménia",
+    "regionId": "national-romania",
+    "assetName": "pack-romania.zip",
+    "rallyAssetName": "rally-romania.zip",
+    "geofabrikPath": "europe/romania/romania-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/romania/romania-latest.osm.pbf"
+  },
+  {
+    "slug": "sweden",
+    "name": "Suécia",
+    "regionId": "national-sweden",
+    "assetName": "pack-sweden.zip",
+    "rallyAssetName": "rally-sweden.zip",
+    "geofabrikPath": "europe/sweden/sweden-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/sweden/sweden-latest.osm.pbf"
+  },
+  {
+    "slug": "switzerland",
+    "name": "Suíça",
+    "regionId": "national-switzerland",
+    "assetName": "pack-switzerland.zip",
+    "rallyAssetName": "rally-switzerland.zip",
+    "geofabrikPath": "europe/switzerland/switzerland-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/switzerland/switzerland-latest.osm.pbf"
+  },
+  {
+    "slug": "serbia",
+    "name": "Sérvia",
+    "regionId": "national-serbia",
+    "assetName": "pack-serbia.zip",
+    "rallyAssetName": "rally-serbia.zip",
+    "geofabrikPath": "europe/serbia/serbia-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/serbia/serbia-latest.osm.pbf"
+  },
+  {
+    "slug": "turkey",
+    "name": "Turquia",
+    "regionId": "national-turkey",
+    "assetName": "pack-turkey.zip",
+    "rallyAssetName": "rally-turkey.zip",
+    "geofabrikPath": "europe/turkey/turkey-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/turkey/turkey-latest.osm.pbf"
+  },
+  {
+    "slug": "ukraine",
+    "name": "Ucrânia",
+    "regionId": "national-ukraine",
+    "assetName": "pack-ukraine.zip",
+    "rallyAssetName": "rally-ukraine.zip",
+    "geofabrikPath": "europe/ukraine/ukraine-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  },
+  {
+    "slug": "austria",
+    "name": "Áustria",
+    "regionId": "national-austria",
+    "assetName": "pack-austria.zip",
+    "rallyAssetName": "rally-austria.zip",
+    "geofabrikPath": "europe/austria/austria-latest.osm.pbf",
+    "sourceUrl": "https://download.geofabrik.de/europe/austria/austria-latest.osm.pbf"
+  }
+]

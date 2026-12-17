@@ -203,11 +203,12 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             ChipRow(listOf("CAR" to "Automóvel", "BICYCLE" to "Bicicleta", "FOOT" to "A pé"), settings.routingProfile) { v -> update { it.copy(routingProfile = v) } }
             SwitchRow("Evitar portagens", settings.avoidTolls, { v -> update { it.copy(avoidTolls = v) } })
             SwitchRow("Evitar autoestradas", settings.avoidHighways, { v -> update { it.copy(avoidHighways = v) } })
-            SwitchRow("Evitar estradas não pavimentadas", settings.avoidUnpaved, { v -> update { it.copy(avoidUnpaved = v) } }, "Aplicado no encaminhamento local offline; em OSRM depende do perfil do servidor.")
+            SwitchRow("Evitar estradas não pavimentadas", settings.avoidUnpaved, { v -> update { it.copy(avoidUnpaved = v) } }, "Aplicado no encaminhamento local offline; ignorado no Rally mode (que prefere caminhos de terra). Em OSRM depende do perfil do servidor.")
+            SwitchRow("Rally mode — preferir caminhos de terra", settings.rallyMode, { v -> update { it.copy(rallyMode = v) } }, "Modo offline: penaliza estradas pavimentadas (autoestradas/trânsito rápido) e escolhe preferencialmente trilhos/caminhos de terra disponíveis no mapa descarregado. Descarregue mapas da Europa em modo Rally (ou regiões/corredores, que já incluem trilhos OSM) para ter trilhos; com mapas apenas standard ainda prefere troços classificados não pavimentados. Quando há mapas offline, o cálculo usa-os mesmo que o fornecedor online esteja disponível.")
             SwitchRow("Preferir mapas offline quando disponíveis", settings.offlineFirst, { v -> update { it.copy(offlineFirst = v) } })
             SwitchRow("Serviços online (rotas, pesquisa, Overpass, elevação)", settings.onlineServicesEnabled, { v -> update { it.copy(onlineServicesEnabled = v) } })
             SwitchRow("Análise de elevação / inclinação", settings.elevationEnabled, { v -> update { it.copy(elevationEnabled = v) } })
-            Text("O perfil offline suporta apenas automóvel; OSRM/Valhalla públicos são serviços de demonstração com limites de utilização — configure servidores próprios para produção.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("O perfil offline suporta apenas automóvel (incluindo Rally mode); OSRM/Valhalla públicos são serviços de demonstração com limites de utilização — configure servidores próprios para produção.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         SectionCard(title = "Inteligência avançada") {
@@ -226,6 +227,7 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             Field("Conjunto de elevação", settings.elevationDataset, { v -> update { it.copy(elevationDataset = v) } }, Modifier.fillMaxWidth())
             Field("Estilo MapLibre (URL)", settings.mapStyleUrl, { v -> update { it.copy(mapStyleUrl = v) } }, Modifier.fillMaxWidth())
             Field("URL do pacote nacional (Portugal)", settings.nationalPackUrl, { v -> update { it.copy(nationalPackUrl = v) } }, Modifier.fillMaxWidth())
+            Field("URL base dos pacotes europeus", settings.europePackBaseUrl, { v -> update { it.copy(europePackBaseUrl = v) } }, Modifier.fillMaxWidth())
             Field("Open-Meteo base URL", settings.weatherBaseUrl, { v -> update { it.copy(weatherBaseUrl = v) } }, Modifier.fillMaxWidth())
             Text("Fonte de tiles para offline", style = MaterialTheme.typography.bodyLarge)
             ChipRow(listOf("openfreemap" to "OpenFreeMap (vetorial)", "custom_raster" to "Raster personalizada"), settings.tileSourceId) { v -> update { it.copy(tileSourceId = v) } }

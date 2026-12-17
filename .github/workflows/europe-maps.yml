@@ -1,0 +1,143 @@
+name: European offline maps
+
+on:
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: 'Geofabrik Europe slugs, comma-separated (e.g. portugal,spain,luxembourg) or all'
+        required: true
+        default: 'portugal'
+      variant:
+        description: 'Pack variant to build'
+        type: choice
+        options:
+          - standard
+          - rally
+          - both
+        default: standard
+      release_tag:
+        description: 'Release tag to publish/update'
+        required: true
+        default: 'maps-europe'
+  push:
+    tags:
+      - 'maps-europe*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-packs:
+    name: Build European country offline packs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pack builder dependencies
+        run: python3 -m pip install --quiet osmium
+
+      - name: Resolve regions, variant and release tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "TAG=${{ inputs.release_tag }}" >> "$GITHUB_ENV"
+            echo "REGIONS=${{ inputs.regions }}" >> "$GITHUB_ENV"
+            echo "VARIANT=${{ inputs.variant }}" >> "$GITHUB_ENV"
+          else
+            echo "TAG=maps-europe" >> "$GITHUB_ENV"
+            REF="${GITHUB_REF_NAME}"
+            REGIONS="portugal"
+            VARIANT="standard"
+            # Optional tag form: maps-europe--<standard|rally|both>--<slug>.<slug>...
+            if [[ "$REF" == maps-europe--* ]]; then
+              REST="${REF#maps-europe--}"
+              TAG_VARIANT="${REST%%--*}"
+              TAG_LIST="${REST#*--}"
+              if [[ "$TAG_VARIANT" == "standard" || "$TAG_VARIANT" == "rally" || "$TAG_VARIANT" == "both" ]] && [[ "$TAG_LIST" != "$REF" ]]; then
+                VARIANT="$TAG_VARIANT"
+                REGIONS="${TAG_LIST//./,}"
+              fi
+            fi
+            echo "REGIONS=$REGIONS" >> "$GITHUB_ENV"
+            echo "VARIANT=$VARIANT" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and upload packs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${TAG}"
+          mkdir -p release-assets
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
+            --title "European offline maps" \
+            --notes "Self-contained European offline packs built from official Geofabrik Europe extracts for Road Copilot. Standard assets are named portugal-national-pack.zip (Portugal) or pack-<slug>.zip; rally packs with tracks are rally-<slug>.zip. Use the 'European offline maps' workflow (workflow_dispatch) with the desired countries and variant to build and attach more assets."
+          : > SHA256SUMS-europe.txt
+          if [ "${REGIONS}" = "all" ]; then
+            mapfile -t SLUGS < <(python3 -c "import json; [print(e['slug']) for e in json.load(open('tools/europe_regions.json'))]")
+          else
+            IFS=',' read -ra RAW <<< "${REGIONS}"
+            SLUGS=()
+            for raw in "${RAW[@]}"; do
+              slug="$(echo "$raw" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+              [ -n "$slug" ] && SLUGS+=("$slug")
+            done
+          fi
+          for slug in "${SLUGS[@]}"; do
+            mapfile -t META < <(python3 - "$slug" <<'PY'
+          import json, sys
+          slug = sys.argv[1]
+          entries = json.load(open('tools/europe_regions.json'))
+          entry = next((e for e in entries if e['slug'] == slug), None)
+          if entry is None:
+              raise SystemExit(f'Unknown Europe region slug: {slug}')
+          for key in ('name', 'assetName', 'rallyAssetName', 'geofabrikPath', 'sourceUrl'):
+              print(entry[key])
+          PY
+            )
+            NAME="${META[0]}"; STANDARD_ASSET="${META[1]}"; RALLY_ASSET="${META[2]}"; GEO_PATH="${META[3]}"; SOURCE_URL="${META[4]}"
+            echo "Building $slug ($NAME) from https://download.geofabrik.de/$GEO_PATH"
+            curl -L --fail --retry 5 --retry-delay 10 -o "/tmp/$slug.osm.pbf" "https://download.geofabrik.de/$GEO_PATH"
+            VARIANTS=()
+            case "${VARIANT}" in
+              both) VARIANTS=(standard rally) ;;
+              rally) VARIANTS=(rally) ;;
+              *) VARIANTS=(standard) ;;
+            esac
+            for v in "${VARIANTS[@]}"; do
+              OUT_DIR="/tmp/pack-$slug-$v"
+              rm -rf "$OUT_DIR"
+              EXTRA_ARGS=()
+              if [ "$v" = "rally" ]; then
+                ASSET="$RALLY_ASSET"
+                PACK_NAME="$NAME (rally)"
+                SOURCE_LABEL="Geofabrik — $NAME (OSM, rally)"
+                EXTRA_ARGS+=(--include-tracks)
+              else
+                ASSET="$STANDARD_ASSET"
+                PACK_NAME="$NAME"
+                SOURCE_LABEL="Geofabrik — $NAME (OSM)"
+              fi
+              ZIP_PATH="release-assets/$ASSET"
+              rm -f "$ZIP_PATH"
+              python3 tools/build_national_pack.py \
+                --pbf "/tmp/$slug.osm.pbf" \
+                --out-dir "$OUT_DIR" \
+                --zip "$ZIP_PATH" \
+                --id "national-$slug" \
+                --name "$PACK_NAME" \
+                --source-url "$SOURCE_URL" \
+                --source-label "$SOURCE_LABEL" \
+                "${EXTRA_ARGS[@]}"
+              gh release upload "$TAG" "$ZIP_PATH" --clobber
+              sha256sum "$ZIP_PATH" >> SHA256SUMS-europe.txt
+              rm -rf "$OUT_DIR" "$ZIP_PATH"
+            done
+            rm -f "/tmp/$slug.osm.pbf"
+          done
+          gh release upload "$TAG" SHA256SUMS-europe.txt --clobber

@@ -35,6 +35,7 @@ import com.roadcopilot.gear.GearAdvisorResult
 import com.roadcopilot.health.DiagnosticReport
 import com.roadcopilot.network.Place
 import com.roadcopilot.offlinemaps.CreateRegionRequest
+import com.roadcopilot.offlinemaps.EuropePackCatalog
 import com.roadcopilot.offlinemaps.RegionPlan
 import com.roadcopilot.profile.ProfileConfiguration
 import com.roadcopilot.profile.ProfileType
@@ -339,12 +340,15 @@ class AppViewModel @Inject constructor(
     fun retryRegion(regionId: String) { viewModelScope.launch { runCatching { container.offlineRegionManager.retryRegion(regionId) }.onFailure { toast(it.message ?: "Não foi possível reiniciar a descarga.") } } }
     fun updateRegion(regionId: String) { viewModelScope.launch { runCatching { container.offlineRegionManager.updateRegion(regionId) }.onSuccess { toast("Atualização iniciada.") }.onFailure { toast(it.message ?: "Não foi possível atualizar a região.") } } }
     fun deleteRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.deleteRegion(regionId); toast("Região eliminada.") } }
-    fun downloadNationalPack() {
+    fun downloadNationalPack(regionId: String, rally: Boolean = false) {
         viewModelScope.launch {
+            val spec = EuropePackCatalog.forRegionId(regionId) ?: run { toast("Mapa europeu desconhecido."); return@launch }
             _regionBusy.value = true
-            container.offlineRegionManager.nationalPackManager.startDownload(settings.value.nationalPackUrl)
-                .onSuccess { toast("Descarga do pacote nacional (Portugal) iniciada.") }
-                .onFailure { toast(it.message ?: "Não foi possível iniciar a descarga do pacote nacional.") }
+            val url = EuropePackCatalog.packUrl(spec, settings.value, rally)
+            val label = if (rally) "${spec.name} (rally)" else spec.name
+            container.offlineRegionManager.nationalPackManager.startDownload(regionId, label, url, includesTracks = rally)
+                .onSuccess { toast("Descarga do mapa $label iniciada.") }
+                .onFailure { toast(it.message ?: "Não foi possível iniciar a descarga do mapa ${spec.name}.") }
             _regionBusy.value = false
         }
     }

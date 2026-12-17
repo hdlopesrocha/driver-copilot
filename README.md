@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 204 unit tests (JVM + Android local unit tests, 29 test classes)
+./gradlew test                 # 210 unit tests (JVM + Android local unit tests, 30 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -55,8 +55,11 @@ npm run dev                    # local preview at http://localhost:5173/driver-c
 ```
 
 APKs are built and attached to a GitHub Release by the workflow `.github/workflows/android-release.yml`
-when a version tag is pushed (for example `v1.0.0`). The workflow publishes `app-debug.apk`,
-`app-release-unsigned.apk` and `SHA256SUMS.txt`. The Vue download section queries the GitHub Releases
+when a version tag is pushed (for example `v1.1.0`). The workflow publishes `app-debug.apk`,
+`app-release-unsigned.apk`, `portugal-national-pack.zip` and `SHA256SUMS.txt`. Additional European
+country/rally packs are built on demand by `.github/workflows/europe-maps.yml` (Actions → *European
+offline maps* → *Run workflow*, choosing comma-separated Geofabrik slugs such as `spain,luxembourg`
+and `standard`, `rally` or `both`) and attached to the `maps-europe` release. The Vue download section queries the GitHub Releases
 API (`/releases/latest`) and links to the release asset download URLs, with direct
 `/releases/latest/download/<asset>` links as fallback. The release APK is unsigned and must be signed
 by the user before installation.
@@ -96,12 +99,27 @@ by the user before installation.
   vector tile packs (OpenFreeMap terms enforced: ≤3,000 tiles / 50 MB per download, offline only where
   the source permits it), WorkManager queue with pause/resume/cancel/retry/update/delete, SHA-256
   integrity, freshness warnings, saved route snapshots with local re-analysis.
-- **Portugal national offline pack**: self-contained country pack built from the official Geofabrik
-  Portugal OSM extract (`tools/build_national_pack.py`): compact CSR graph of the classified national
-  and regional road network (mainland + Azores/Madeira), compact A* offline router, and an own embedded
-  simplified vector basemap (Natural Earth outline + classified roads) without Overpass/OpenFreeMap
-  per-download limits. Downloaded/updated from GitHub Releases in *Mapas offline*; street-level
-  details remain available through regions and route corridors.
+- **European offline map packs (choose your maps)**: *Mapas offline* lists 53 Geofabrik Europe
+  extracts (countries plus Azores, Alps, DACH and Britain–Ireland aggregates) with accent-insensitive
+  search, installed filtering and per-map download/update/cancel/delete. Each self-contained pack
+  (`tools/build_national_pack.py`) carries a compact CSR graph of the classified road network,
+  optional route-analysis cells and an own embedded vector basemap (Natural Earth outline selected by
+  actual feature geometry + roads, including local/unclassified/service/track classes when present),
+  without Overpass/OpenFreeMap per-download limits. Several countries can be installed simultaneously;
+  offline routing and the local basemap automatically select the pack covering the current
+  position/route. Portugal's standard pack is served from the latest release; other standard
+  (`pack-<slug>.zip`) and rally (`rally-<slug>.zip`) packs are published to the `maps-europe` release
+  by the configurable-base-URL workflow. Street-level OSM tags remain available through regions and
+  route corridors.
+- **Rally mode**: user setting (Settings → Navegação e encaminhamento, with a persistent badge and
+  safety disclaimer on the Navigation screen) that makes the offline car A* routers in
+  `OfflineRouter`/`CompactNationalRouter` prefer dirt/unpaved tracks: unpaved/track edges keep normal
+  travel time while paved roads are penalised (motorway/trunk ×8, primary/secondary/links ×5,
+  tertiary ×3.5, local paved ×2.5), `avoidUnpaved` is ignored, offline graphs are preferred even when
+  online services are enabled, route-ranking recommendation is skipped, and the choice is stored in
+  offline route snapshots. Rally packs built with `--include-tracks` add local/service/track roads to
+  the compact graph and basemap; online providers do not guarantee track preference and the UI warns
+  so when no offline graph is available.
 - **Android Auto**: official Car App Library `NavigationTemplate`, `SurfaceCallback` schematic map from
   real route geometry, `NavigationManager` trip/navigation lifecycle, in-context alerts, shared TTS.
 - **Advanced intelligence (`intelligence` + Inteligência UI screen)**:
@@ -184,12 +202,16 @@ toggles are on.
   adapters, Android Auto head units) remain outstanding.
 - Offline routing is a local car-profile A* engine over downloaded OSM data (Valhalla/GraphHopper are
   not embedded); no offline elevation for newly calculated offline routes; offline rectangles are
-  capped at 1,500 km²; tile updates replace data rather than applying deltas. The Portugal national
-  pack covers the classified road network (motorways, trunk, primary, secondary, tertiary and links),
-  not residential/service/track streets; its offline analysis is geometry-based (mapped OSM hazard
-  tags/speed limits come from downloaded region/corridor data). The pack is ~54 MB compressed (~120 MB
-  installed), requires loading the compact graph into memory for offline routing and uses
-  `largeHeap`.
+  capped at 1,500 km²; tile updates replace data rather than applying deltas. Standard European
+  national packs cover the classified road network (motorways, trunk, primary, secondary, tertiary
+  and links), not residential/service/track streets; rally packs built with `--include-tracks` add
+  those streets/tracks at a much larger size, and their offline analysis remains geometry-based
+  (mapped OSM hazard tags/speed limits come from downloaded region/corridor data). Packs require
+  loading the compact graph into memory for offline routing and use `largeHeap`; rally packs for
+  large countries can be very large. Additional European packs must be generated by the workflow (or
+  a local run of `tools/build_national_pack.py`) and hosted at the configured base URL; routing
+  across borders between separate country packs is not supported automatically. Rally mode only
+  expresses a preference for dirt roads and never guarantees track condition or legality.
 - Manufacturer-specific OBD parameters (TPMS, transmission temperature, true gear, oil pressure,
   battery SoC, EV data) are not decoded unless exposed through a validated extension; generic OBD-II
   does not provide them and the app shows them as unavailable.

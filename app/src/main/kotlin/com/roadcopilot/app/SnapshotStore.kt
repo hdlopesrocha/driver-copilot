@@ -31,6 +31,7 @@ import java.io.File
     val elevationRequested: Boolean = false, val elevationAvailable: Boolean = false,
     val corridorRadiusMeters: Int = 35, val corridorIncluded: Boolean = false, val corridorSource: String? = null,
     val savedAtMillis: Long = 0L, val curveConfigVersion: Int = 1, val attribution: String = "© OpenStreetMap contributors (ODbL)",
+    val rallyMode: Boolean = false,
 )
 
 data class LoadedSnapshot(val route: Route, val request: RouteAnalysisRequest)
@@ -47,7 +48,7 @@ class RouteSnapshotStore(context: Context) {
     fun snapshotFile(routeId: String): File = File(dir, "$routeId.json")
     fun corridorFile(routeId: String): File = File(dir, "$routeId.corridor.gz")
 
-    fun save(routeId: String, request: RouteAnalysisRequest, savedAtMillis: Long): String {
+    fun save(routeId: String, request: RouteAnalysisRequest, savedAtMillis: Long, rallyMode: Boolean = false): String {
         val dto = SnapshotDto(
             routeId = routeId, geometry = request.geometry.map { GeoDto(it.latitude, it.longitude) },
             steps = request.steps.map { s ->
@@ -59,7 +60,7 @@ class RouteSnapshotStore(context: Context) {
             elevationAvailable = request.elevationSamples?.any { it != null } == true,
             corridorRadiusMeters = request.corridorRadiusMeters, corridorIncluded = request.corridor != null,
             corridorSource = request.corridor?.source, savedAtMillis = savedAtMillis,
-            curveConfigVersion = request.curveConfig.version,
+            curveConfigVersion = request.curveConfig.version, rallyMode = rallyMode,
         )
         val file = snapshotFile(routeId)
         AtomicFiles.write(file, json.encodeToString(SnapshotDto.serializer(), dto).toByteArray(Charsets.UTF_8))
@@ -96,7 +97,7 @@ class RouteSnapshotStore(context: Context) {
             providerId = entity.providerId, profile = RoutingProfile.fromKey(entity.profile), geometry = geometry,
             distanceMeters = entity.distanceMeters, durationSeconds = entity.durationSeconds, steps = steps,
             attribution = dto.attribution, avoidTolls = entity.avoidTolls, avoidHighways = entity.avoidHighways,
-            avoidUnpaved = entity.avoidUnpaved, isOffline = true, dataSource = entity.providerId,
+            avoidUnpaved = entity.avoidUnpaved, rallyMode = dto.rallyMode, isOffline = true, dataSource = entity.providerId,
         )
         return LoadedSnapshot(route, request)
     }

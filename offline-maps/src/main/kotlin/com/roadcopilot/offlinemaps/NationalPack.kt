@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -36,7 +37,7 @@ import java.util.zip.ZipFile
 object NationalPacks {
     const val PORTUGAL_ID = "national-portugal"
     const val DEFAULT_URL = "https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/portugal-national-pack.zip"
-    const val WORK_NAME = "national_pack_portugal"
+    fun workName(regionId: String): String = "national_pack_$regionId"
     const val TASK_TYPE = "NATIONAL_PACK"
     const val TILE_SOURCE_ID = "national-basemap"
     const val MANIFEST_FORMAT = 1
@@ -106,6 +107,7 @@ data class NationalPackManifest(
     val corridorCells: Int,
     val basemapStyle: String,
     val basemapLayers: List<NationalBasemapLayer>,
+    val includesTracks: Boolean = false,
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -157,9 +159,9 @@ data class NationalPackManifest(
             return NationalPackManifest(
                 format = format,
                 id = string("id"),
-                name = string("name").ifBlank { "Portugal (pacote nacional)" },
+                name = string("name").ifBlank { "Mapa europeu (pacote nacional)" },
                 version = string("version"),
-                source = root["source"]?.jsonPrimitive?.contentOrNull ?: "Geofabrik Portugal (OSM)",
+                source = root["source"]?.jsonPrimitive?.contentOrNull ?: "Geofabrik (OSM)",
                 license = root["license"]?.jsonPrimitive?.contentOrNull ?: "ODbL 1.0",
                 attribution = root["attribution"]?.jsonPrimitive?.contentOrNull ?: "© OpenStreetMap contributors",
                 bounds = parseBox(obj("bounds"), "bounds"),
@@ -173,6 +175,7 @@ data class NationalPackManifest(
                 corridorCells = (root["corridor"] as? JsonObject)?.get("cells")?.jsonPrimitive?.intOrNull ?: 0,
                 basemapStyle = basemapStyle,
                 basemapLayers = layers,
+                includesTracks = root["includesTracks"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
         }
     }
@@ -181,25 +184,32 @@ data class NationalPackManifest(
 enum class NationalInstallOutcome { SUCCESS, RETRY, FAILURE, CANCELLED }
 
 /**
- * Downloads, verifies and installs the self-contained Portugal national pack. The pack is built
- * from the official Geofabrik extract (graph + corridor cells + own simplified basemap) and does
- * not contact Overpass/OpenFreeMap.
+ * Downloads, verifies and installs a self-contained European national/country pack. Each pack is
+ * built from an official Geofabrik extract (compact graph + optional corridor cells + own
+ * simplified basemap) and does not contact Overpass/OpenFreeMap. Multiple countries can be
+ * downloaded independently and picked automatically when routing or rendering the map.
  */
 class NationalPackManager(context: Context, private val db: RoadCopilotDatabase) {
     private val appContext = context.applicationContext
     private val engine get() = OfflineEngine.get(appContext)
     private val dao get() = db.offlineDao()
 
-    private fun targetDir(): File = File(File(appContext.filesDir, "offline"), NationalPacks.PORTUGAL_ID)
-    private fun workDir(): File = File(File(appContext.filesDir, "offline"), ".${NationalPacks.PORTUGAL_ID}.work")
+    private fun targetDir(regionId: String): File = File(File(appContext.filesDir, "offline"), regionId)
+    private fun workDir(regionId: String): File = File(File(appContext.filesDir, "offline"), ".$regionId.work")
 
-    suspend fun startDownload(url: String): Result<OfflineRegionEntity> = runCatching {
+    suspend fun startDownload(
+        regionId: String,
+        displayName: String,
+        url: String,
+        includesTracks: Boolean = false,
+    ): Result<OfflineRegionEntity> = runCatching {
         val clean = url.trim()
-        if (!clean.startsWith("https://") && !clean.startsWith("http://")) error("URL do pacote nacional inválida.")
-        val existing = dao.getRegion(NationalPacks.PORTUGAL_ID)
-        workDir().deleteRecursively()
+        if (!clean.startsWith("https://") && !clean.startsWith("http://")) error("URL do mapa nacional inválida.")
+        val existing = dao.getRegion(regionId)
+        workDir(regionId).deleteRecursively()
+        val sourceLabel = if (includesTracks) "Geofabrik (OSM) · Rally" else "Geofabrik (OSM)"
         val placeholder = existing?.copy(
-            name = "Portugal (pacote nacional)",
+            name = displayName.trim().ifBlank { existing.name },
             regionType = "NATIONAL",
             downloadStatus = "QUEUED",
             errorMessage = null,
@@ -208,32 +218,38 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
             includeMapTiles = true,
             minZoom = 0,
             maxZoom = 18,
+            source = sourceLabel,
         ) ?: OfflineRegionEntity(
-            regionId = NationalPacks.PORTUGAL_ID, name = "Portugal (pacote nacional)",
-            south = 36.8, west = -31.4, north = 42.2, east = -6.0,
+            regionId = regionId, name = displayName.trim().ifBlank { regionId.removePrefix("national-") },
+            south = 34.0, west = -32.0, north = 72.0, east = 45.0,
             regionType = "NATIONAL", dataVersion = "pending",
             downloadStatus = "QUEUED", mapDataStatus = "QUEUED", routingDataStatus = "PENDING",
             roadAnalysisStatus = "PENDING", integrityStatus = "UNVERIFIED",
-            source = "Geofabrik Portugal (OSM)", license = "ODbL 1.0",
+            source = sourceLabel, license = "ODbL 1.0",
             tileSourceId = NationalPacks.TILE_SOURCE_ID, includeMapTiles = true,
             minZoom = 0, maxZoom = 18,
         )
         dao.upsertRegion(placeholder)
-        dao.deleteTasks(NationalPacks.PORTUGAL_ID)
-        dao.insertTask(OfflineDownloadTaskEntity(regionId = NationalPacks.PORTUGAL_ID, downloadType = NationalPacks.TASK_TYPE, status = "QUEUED"))
+        dao.deleteTasks(regionId)
+        dao.insertTask(OfflineDownloadTaskEntity(regionId = regionId, downloadType = NationalPacks.TASK_TYPE, status = "QUEUED"))
         val request = OneTimeWorkRequestBuilder<NationalPackWorker>()
-            .setInputData(Data.Builder().putString(NationalPackWorker.KEY_URL, clean).build())
+            .setInputData(
+                Data.Builder()
+                    .putString(NationalPackWorker.KEY_REGION_ID, regionId)
+                    .putString(NationalPackWorker.KEY_URL, clean)
+                    .build(),
+            )
             .build()
-        engine.workManager.enqueueUniqueWork(NationalPacks.WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        engine.workManager.enqueueUniqueWork(NationalPacks.workName(regionId), ExistingWorkPolicy.REPLACE, request)
         placeholder
     }
 
-    suspend fun cancel() {
-        runCatching { engine.workManager.cancelUniqueWork(NationalPacks.WORK_NAME) }
-        workDir().deleteRecursively()
-        val region = dao.getRegion(NationalPacks.PORTUGAL_ID) ?: return
-        dao.setActiveTaskStatus(NationalPacks.PORTUGAL_ID, "CANCELLED")
-        val hasInstalled = installedManifest(targetDir()) != null
+    suspend fun cancel(regionId: String) {
+        runCatching { engine.workManager.cancelUniqueWork(NationalPacks.workName(regionId)) }
+        workDir(regionId).deleteRecursively()
+        val region = dao.getRegion(regionId) ?: return
+        dao.setActiveTaskStatus(regionId, "CANCELLED")
+        val hasInstalled = installedManifest(targetDir(regionId)) != null
         if (hasInstalled) {
             dao.upsertRegion(region.copy(downloadStatus = "COMPLETED", mapDataStatus = "COMPLETED", routingDataStatus = "COMPLETED", roadAnalysisStatus = "READY", integrityStatus = "VERIFIED", errorMessage = null))
         } else {
@@ -241,10 +257,10 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
         }
     }
 
-    suspend fun delete() {
-        runCatching { engine.workManager.cancelUniqueWork(NationalPacks.WORK_NAME) }
-        workDir().deleteRecursively()
-        engine.deleteLocalFiles(NationalPacks.PORTUGAL_ID)
+    suspend fun delete(regionId: String) {
+        runCatching { engine.workManager.cancelUniqueWork(NationalPacks.workName(regionId)) }
+        workDir(regionId).deleteRecursively()
+        engine.deleteLocalFiles(regionId)
     }
 
     private fun installedManifest(dir: File): NationalPackManifest? {
@@ -253,8 +269,11 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
         return runCatching { NationalPackManifest.parse(manifestFile.readText()) }.getOrNull()
     }
 
-    private suspend fun setTask(status: String, progress: Int, error: String? = null) {
-        val task = dao.getTasks(NationalPacks.PORTUGAL_ID).firstOrNull { it.downloadType == NationalPacks.TASK_TYPE } ?: return
+    /** Reads the installed manifest for a country pack (null when not installed). */
+    fun installedManifest(regionId: String): NationalPackManifest? = installedManifest(targetDir(regionId))
+
+    private suspend fun setTask(regionId: String, status: String, progress: Int, error: String? = null) {
+        val task = dao.getTasks(regionId).firstOrNull { it.downloadType == NationalPacks.TASK_TYPE } ?: return
         val now = engine.clock()
         dao.updateTask(
             task.copy(
@@ -265,23 +284,23 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
         )
     }
 
-    private suspend fun updateRegion(transform: (OfflineRegionEntity) -> OfflineRegionEntity) {
-        val region = dao.getRegion(NationalPacks.PORTUGAL_ID) ?: return
+    private suspend fun updateRegion(regionId: String, transform: (OfflineRegionEntity) -> OfflineRegionEntity) {
+        val region = dao.getRegion(regionId) ?: return
         dao.upsertRegion(transform(region))
     }
 
-    suspend fun install(url: String, isStopped: () -> Boolean, attempt: Int): NationalInstallOutcome = withContext(Dispatchers.IO) {
-        val work = workDir()
+    suspend fun install(regionId: String, url: String, isStopped: () -> Boolean, attempt: Int): NationalInstallOutcome = withContext(Dispatchers.IO) {
+        val work = workDir(regionId)
         val part = File(work, "pack.zip.part")
         val extractDir = File(work, "extracted")
         try {
             work.mkdirs()
-            updateRegion { it.copy(downloadStatus = "DOWNLOADING", errorMessage = null) }
-            setTask("RUNNING", 0)
-            val size = download(url, part, isStopped)
+            updateRegion(regionId) { it.copy(downloadStatus = "DOWNLOADING", errorMessage = null) }
+            setTask(regionId, "RUNNING", 0)
+            val size = download(regionId, url, part, isStopped)
             if (size <= 0L) throw IllegalStateException("Pacote nacional vazio.")
             if (isStopped()) return@withContext NationalInstallOutcome.CANCELLED
-            setTask("RUNNING", 85)
+            setTask(regionId, "RUNNING", 85)
             extractDir.deleteRecursively()
             extractDir.mkdirs()
             val manifestText = ZipFile(part).use { zf ->
@@ -289,12 +308,13 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
                 zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
             }
             val manifest = NationalPackManifest.parse(manifestText)
+            if (manifest.id != regionId) error("O pacote descarregado pertence a outro mapa (${manifest.id}).")
             extractZip(part, extractDir, isStopped)
             if (isStopped()) return@withContext NationalInstallOutcome.CANCELLED
             verifyExtracted(extractDir, manifest)
-            setTask("RUNNING", 96)
-            val target = targetDir()
-            val backup = File(work.parentFile, ".${NationalPacks.PORTUGAL_ID}.backup")
+            setTask(regionId, "RUNNING", 96)
+            val target = targetDir(regionId)
+            val backup = File(work.parentFile, ".$regionId.backup")
             backup.deleteRecursively()
             if (target.exists() && !target.renameTo(backup)) {
                 target.deleteRecursively()
@@ -307,7 +327,7 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
             val graph = File(target, manifest.graphFile)
             val corridorDir = manifest.corridorIndex?.let { File(target, it).parentFile }
             val region = OfflineRegionEntity(
-                regionId = NationalPacks.PORTUGAL_ID,
+                regionId = regionId,
                 name = manifest.name,
                 south = manifest.bounds.south, west = manifest.bounds.west,
                 north = manifest.bounds.north, east = manifest.bounds.east,
@@ -335,7 +355,7 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
                 autoUpdate = false,
             )
             dao.upsertRegion(region)
-            setTask("COMPLETED", 100)
+            setTask(regionId, "COMPLETED", 100)
             work.deleteRecursively()
             NationalInstallOutcome.SUCCESS
         } catch (e: CancellationException) {
@@ -344,14 +364,14 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
             if (isStopped()) return@withContext NationalInstallOutcome.CANCELLED
             val message = e.message ?: "Falha ao instalar o pacote nacional."
             val networkIssue = e is java.io.IOException && !(message.contains("HTTP 4"))
-            setTask("FAILED", 0, message)
-            updateRegion { it.copy(downloadStatus = "FAILED", errorMessage = message) }
+            setTask(regionId, "FAILED", 0, message)
+            updateRegion(regionId) { it.copy(downloadStatus = "FAILED", errorMessage = message) }
             if (!networkIssue) work.deleteRecursively()
             if (networkIssue && attempt < 2) NationalInstallOutcome.RETRY else NationalInstallOutcome.FAILURE
         }
     }
 
-    private suspend fun download(url: String, part: File, isStopped: () -> Boolean): Long {
+    private suspend fun download(regionId: String, url: String, part: File, isStopped: () -> Boolean): Long {
         var existing = if (part.exists()) part.length() else 0L
         var connection: HttpURLConnection? = null
         try {
@@ -397,7 +417,7 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
                             val now = System.currentTimeMillis()
                             if (progress != lastProgress && now - lastUpdateAt[0] >= 500L) {
                                 lastProgress = progress; lastUpdateAt[0] = now
-                                setTask("RUNNING", progress)
+                                setTask(regionId, "RUNNING", progress)
                             }
                         }
                     }
@@ -481,10 +501,11 @@ class NationalPackManager(context: Context, private val db: RoadCopilotDatabase)
 
 class NationalPackWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        val regionId = inputData.getString(KEY_REGION_ID) ?: return Result.failure()
         val url = inputData.getString(KEY_URL) ?: return Result.failure()
         val engine = runCatching { OfflineEngine.get(applicationContext) }.getOrNull() ?: return Result.failure()
         val manager = NationalPackManager(applicationContext, engine.db)
-        return when (manager.install(url, { isStopped }, runAttemptCount)) {
+        return when (manager.install(regionId, url, { isStopped }, runAttemptCount)) {
             NationalInstallOutcome.SUCCESS -> Result.success()
             NationalInstallOutcome.RETRY -> Result.retry()
             NationalInstallOutcome.CANCELLED -> Result.failure()
@@ -494,5 +515,6 @@ class NationalPackWorker(appContext: Context, params: WorkerParameters) : Corout
 
     companion object {
         const val KEY_URL = "url"
+        const val KEY_REGION_ID = "regionId"
     }
 }

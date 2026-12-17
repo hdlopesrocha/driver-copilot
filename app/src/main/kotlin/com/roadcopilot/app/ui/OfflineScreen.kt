@@ -40,8 +40,12 @@ import com.roadcopilot.design.StatusBadge
 import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.network.Place
 import com.roadcopilot.offlinemaps.CreateRegionRequest
+import com.roadcopilot.offlinemaps.EuropePackCatalog
+import com.roadcopilot.offlinemaps.EuropePackSpec
+import com.roadcopilot.offlinemaps.NationalPackManifest
 import com.roadcopilot.offlinemaps.OfflineRegionManager
 import com.roadcopilot.offlinemaps.TileSources
+import java.io.File
 
 @Composable
 fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
@@ -64,7 +68,6 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     val tileSource = remember(settings.tileSourceId, settings.customTileUrlTemplate, settings.customTileOfflineAllowed) { TileSources.resolve(settings) }
     val currentLocation = remember { vm.container.locationProvider.lastKnownFix()?.point }
-    val nationalPack = regions.firstOrNull { it.regionType == "NATIONAL" }
 
     val box: BoundingBox? = when (mode) {
         0 -> currentLocation?.let { BoundingBox.around(it, radiusKm * 1000.0) }
@@ -101,36 +104,7 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             )
         }
 
-        SectionCard(title = "Mapa de Portugal inteiro (pacote nacional)") {
-            Text(
-                "Pacote offline próprio gerado a partir do extrato oficial de Portugal (Geofabrik/OSM): inclui a rede rodoviária classificada (autoestradas, itinerários principais/complementares e estradas regionais), análise de curvas/perigos e um mapa base vetorial simplificado. Não usa Overpass nem os limites por descarga da OpenFreeMap. Ruas locais detalhadas continuam disponíveis nas regiões/corredores.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            InfoRow("Fonte", "Geofabrik Portugal (OSM) · ODbL 1.0")
-            val nationalStatus = when (nationalPack?.downloadStatus) {
-                null -> "Não descarregado"; "QUEUED" -> "Na fila"; "DOWNLOADING" -> "A descarregar"
-                "COMPLETED" -> "Instalado"; "FAILED" -> "Falhou"; "CANCELLED" -> "Cancelado"; else -> nationalPack.downloadStatus
-            }
-            InfoRow("Estado", nationalStatus, emphasize = nationalPack?.downloadStatus == "COMPLETED")
-            nationalPack?.errorMessage?.let { Text("Erro: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
-            val nationalDownloading = nationalPack?.downloadStatus in setOf("QUEUED", "DOWNLOADING")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (nationalPack?.downloadStatus == "COMPLETED") {
-                    OutlinedButton(onClick = { vm.updateRegion(nationalPack.regionId) }, enabled = !busy && !nationalDownloading) { Text("Atualizar pacote nacional") }
-                } else {
-                    Button(onClick = { vm.downloadNationalPack() }, enabled = !busy && !nationalDownloading) {
-                        Text(if (busy || nationalDownloading) "A descarregar…" else if (nationalPack?.downloadStatus == "FAILED") "Tentar novamente" else "Descarregar Portugal inteiro")
-                    }
-                }
-                if (nationalDownloading && nationalPack != null) {
-                    OutlinedButton(onClick = { vm.cancelRegion(nationalPack.regionId) }) { Text("Cancelar") }
-                }
-            }
-            Text(
-                "Os limites de 1 500 km² e 3 000 tiles não se aplicam a este pacote. O progresso detalhado aparece em Regiões descarregadas.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        EuropeMapsCard(vm, regions, busy)
 
         SectionCard(title = "Descarregar região") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,6 +188,120 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                     "As pesquisas de locais, a elevação online e os tiles não descarregados ficam indisponíveis e são indicados como tal.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun EuropeMapsCard(vm: AppViewModel, regions: List<OfflineRegionEntity>, busy: Boolean) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    var catalogQuery by rememberSaveable { mutableStateOf("") }
+    var rallyPacks by rememberSaveable { mutableStateOf(false) }
+    var onlyInstalled by rememberSaveable { mutableStateOf(false) }
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val installedByRegion = remember(regions) { regions.filter { it.regionType == "NATIONAL" }.associateBy { it.regionId } }
+    val results = remember(catalogQuery, onlyInstalled, regions) {
+        val matched = EuropePackCatalog.search(catalogQuery)
+        val base = if (onlyInstalled) matched.filter { installedByRegion[it.regionId]?.downloadStatus == "COMPLETED" } else matched
+        base.sortedWith(compareBy({ installedByRegion[it.regionId]?.downloadStatus != "COMPLETED" }, { it.name.lowercase() }))
+    }
+    val expanded = showAll || catalogQuery.isNotBlank() || onlyInstalled
+    val visible = if (expanded) results else results.take(10)
+    SectionCard(title = "Mapas da Europa (download à escolha)") {
+        Text(
+            "Escolha os países ou regiões europeus que quer guardar offline. Cada pacote é gerado a partir do extrato oficial da Geofabrik (OpenStreetMap) e inclui a rede rodoviária classificada, análise de curvas/perigos e um mapa base vetorial próprio — sem Overpass nem os limites por descarga da OpenFreeMap. Pode instalar vários países em simultâneo; o encaminhamento e o mapa base escolhem automaticamente o pacote adequado à posição/rota.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = catalogQuery, onValueChange = { catalogQuery = it; showAll = false },
+            label = { Text("Pesquisar país ou região europeia") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !onlyInstalled, onClick = { onlyInstalled = false }, label = { Text("Todos (${EuropePackCatalog.entries.size})") })
+            FilterChip(selected = onlyInstalled, onClick = { onlyInstalled = true }, label = { Text("Instalados (${installedByRegion.values.count { it.downloadStatus == "COMPLETED" }})") })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Switch(checked = rallyPacks, onCheckedChange = { rallyPacks = it })
+            Text("Pacote rally com caminhos de terra e trilhos", style = MaterialTheme.typography.bodyLarge)
+        }
+        Text(
+            if (rallyPacks) "Os pacotes rally incluem ruas locais, estradas de serviço e trilhos (highway=track) para o Rally mode preferir caminhos de terra; ocupam bastante mais espaço e são descarregados como rally-<país>.zip."
+            else "Para o Rally mode escolher trilhos/caminhos de terra, ative a opção acima ao descarregar o mapa (ou use regiões/corredores locais, que já incluem trilhos OSM). Mapas standard continuam a preferir troços não pavimentados disponíveis.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "Servidor de pacotes europeus: ${settings.europePackBaseUrl} (configurável nas Definições; Portugal usa o URL próprio do pacote nacional). Os pacotes são gerados a pedido pelo workflow 'European offline maps' e publicados no release maps-europe; se um mapa ainda não tiver sido gerado, a descarga devolve HTTP 404 até ser publicado.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (results.isEmpty()) {
+            Text("Nenhum mapa corresponde à pesquisa.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        visible.forEach { spec ->
+            EuropeMapRow(vm, spec, installedByRegion[spec.regionId], rallyPacks, busy)
+        }
+        if (!expanded && results.size > visible.size) {
+            OutlinedButton(onClick = { showAll = true }) { Text("Mostrar todos os ${results.size} mapas") }
+        }
+        Text(
+            "Limites de 1 500 km² / 3 000 tiles não se aplicam a estes pacotes. O progresso detalhado e a eliminação de cada mapa aparecem em Regiões descarregadas.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun EuropeMapRow(
+    vm: AppViewModel,
+    spec: EuropePackSpec,
+    region: OfflineRegionEntity?,
+    rallyPacks: Boolean,
+    busy: Boolean,
+) {
+    val downloading = region?.downloadStatus in setOf("QUEUED", "DOWNLOADING")
+    val installed = region?.downloadStatus == "COMPLETED"
+    val installedRally = remember(region?.regionId, region?.graphPath) {
+        val manifest = region?.graphPath?.let { path ->
+            runCatching { NationalPackManifest.parse(File(File(path).parentFile, "manifest.json").readText()) }.getOrNull()
+        }
+        manifest?.includesTracks == true || region?.source?.contains("Rally", ignoreCase = true) == true
+    }
+    val status = when (region?.downloadStatus) {
+        null -> "Não descarregado"; "QUEUED" -> "Na fila"; "DOWNLOADING" -> "A descarregar"
+        "COMPLETED" -> if (installedRally) "Instalado (rally)" else "Instalado"
+        "FAILED" -> "Falhou"; "CANCELLED" -> "Cancelado"; else -> region.downloadStatus
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(spec.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            StatusBadge(status, when {
+                installed -> Color(0xFF39D98A); region?.downloadStatus == "FAILED" -> MaterialTheme.colorScheme.error
+                downloading -> MaterialTheme.colorScheme.primary; region != null -> Color(0xFFB300)
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            })
+        }
+        Text(spec.geofabrikPath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        region?.errorMessage?.let { Text("Erro: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (installed && region != null) {
+                OutlinedButton(onClick = { vm.updateRegion(region.regionId) }, enabled = !busy && !downloading) { Text("Atualizar") }
+                if (rallyPacks && !installedRally) {
+                    OutlinedButton(onClick = { vm.downloadNationalPack(region.regionId, rally = true) }, enabled = !busy && !downloading) { Text("Substituir por rally") }
+                }
+            } else {
+                Button(onClick = { vm.downloadNationalPack(spec.regionId, rally = rallyPacks) }, enabled = !busy && !downloading) {
+                    Text(
+                        when {
+                            downloading -> "A descarregar…"
+                            region?.downloadStatus == "FAILED" -> "Tentar novamente"
+                            rallyPacks -> "Descarregar rally"
+                            else -> "Descarregar"
+                        },
+                    )
+                }
+            }
+            if (downloading && region != null) {
+                OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+            }
         }
     }
 }

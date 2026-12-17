@@ -74,6 +74,50 @@ class CompactNationalGraphTest {
         return file
     }
 
+    private fun buildRallyFile(): File {
+        val latE7 = intArrayOf(387_000_000, 387_020_000, 387_005_000)
+        val lonE7 = intArrayOf(-91_400_000, -91_400_000, -91_405_000)
+        val wayIds = longArrayOf(10L, 11L)
+        val names = arrayOf("Estrada pavimentada", "Trilho de terra")
+        // Direct paved primary (way 0, class 4, paved=true flag 2) vs slightly longer/slower track detour
+        // via node 2 (way 1, class 15, paved=false flag 4). Normal A* prefers the pavement; rally mode
+        // penalises the paved road and chooses the unpaved track.
+        val adjacency = listOf(
+            listOf(TestEdge(1, 0, 0, 222.4f, 80, 4, 2), TestEdge(2, 1, 1, 70.6f, 20, 15, 4)),
+            listOf(TestEdge(0, 0, 0, 222.4f, 80, 4, 2), TestEdge(2, 1, 1, 70.6f, 20, 15, 4)),
+            listOf(TestEdge(1, 1, 1, 70.6f, 20, 15, 4), TestEdge(0, 1, 1, 70.6f, 20, 15, 4)),
+        )
+        val edges = adjacency.flatten()
+        val offsets = IntArray(4)
+        var acc = 0
+        for (i in adjacency.indices) { offsets[i] = acc; acc += adjacency[i].size }
+        offsets[3] = acc
+        val body = ByteArrayOutputStream()
+        DataOutputStream(body).use { out ->
+            out.write("RCNATGR1".toByteArray(Charsets.US_ASCII))
+            out.writeInt(1)
+            out.writeLong(1234L)
+            stringBytes(out, "Andorra")
+            stringBytes(out, "test")
+            out.writeDouble(38.70); out.writeDouble(-91.41); out.writeDouble(38.72); out.writeDouble(-91.40)
+            out.writeInt(wayIds.size); wayIds.forEach { out.writeLong(it) }
+            out.writeInt(names.size); names.forEach { stringBytes(out, it) }
+            out.writeInt(latE7.size); latE7.forEach { out.writeInt(it) }; lonE7.forEach { out.writeInt(it) }
+            out.writeInt(edges.size); offsets.forEach { out.writeInt(it) }
+            for (e in edges) {
+                out.writeInt(e.to); out.writeInt(e.wayIdx); out.writeInt(e.nameIdx)
+                out.writeFloat(e.distance); out.writeByte(e.speed); out.writeByte(e.roadClass); out.writeByte(e.flags)
+            }
+            out.writeInt(0)
+        }
+        val bodyBytes = body.toByteArray()
+        val digest = MessageDigest.getInstance("SHA-256").digest(bodyBytes)
+        val file = File.createTempFile("compact-national-rally", ".rcn")
+        file.deleteOnExit()
+        FileOutputStream(file).use { it.write(bodyBytes); it.write(digest) }
+        return file
+    }
+
     private fun request(from: GeoPoint, to: GeoPoint, alternatives: Boolean = false): RouteRequest =
         RouteRequest(origin = from, destination = to, language = "pt-PT", alternatives = alternatives)
 
@@ -139,5 +183,26 @@ class CompactNationalGraphTest {
             language = "pt-PT", avoidTolls = true, avoidHighways = true, avoidUnpaved = true,
         )
         assertFalse(CompactNationalRouter(graph).route(withPrefs).isFailure)
+    }
+
+    @Test
+    fun rallyModePrefersUnpavedTrackEdges() {
+        val graph = CompactNationalGraph.load(buildRallyFile())
+        val from = GeoPoint(38.7000, -9.1400)
+        val to = GeoPoint(38.7020, -9.1400)
+        val router = CompactNationalRouter(graph)
+        val normal = router.route(request(from, to)).getOrThrow().route
+        assertEquals("Estrada pavimentada", normal.steps.first().roadName)
+        assertFalse(normal.rallyMode)
+        val rallyRequest = RouteRequest(
+            origin = from, destination = to, language = "pt-PT", alternatives = false,
+            rallyMode = true, avoidUnpaved = true,
+        )
+        val rally = router.route(rallyRequest).getOrThrow().route
+        assertTrue(rally.rallyMode)
+        assertTrue("Expected track, got ${rally.steps.map { it.roadName }}", rally.steps.any { it.roadName == "Trilho de terra" })
+        assertTrue(RallyRouting.multiplier(false, "road") == 1.0)
+        assertTrue(RallyRouting.multiplier(true, "track") == 1.0)
+        assertTrue(RallyRouting.multiplier(true, "primary") > 1.0)
     }
 }

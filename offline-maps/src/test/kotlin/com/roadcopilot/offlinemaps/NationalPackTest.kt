@@ -40,6 +40,9 @@ class NationalPackTest {
         assertEquals(2, manifest.basemapLayers.size)
         assertEquals(BoundingBox(36.8, -31.4, 42.2, -6.0), manifest.bounds)
         assertEquals(BoundingBox(36.9, -9.6, 42.2, -6.1), manifest.focus)
+        assertFalse(manifest.includesTracks)
+        val rallyManifest = NationalPackManifest.parse(manifestJson.replace("\"license\": \"ODbL 1.0\",", "\"license\": \"ODbL 1.0\", \"includesTracks\": true,"))
+        assertTrue(rallyManifest.includesTracks)
         // A self-contained style (data embedded in style.json) needs no external layer files.
         val embedded = NationalPackManifest.parse(manifestJson.replace(Regex("\"layers\": \\[[\\s\\S]*?\\]"), "\"layers\": []"))
         assertTrue(embedded.basemapLayers.isEmpty())

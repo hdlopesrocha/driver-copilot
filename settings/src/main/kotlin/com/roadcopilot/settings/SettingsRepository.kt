@@ -23,6 +23,7 @@ class SettingsRepository(context: Context) {
         val avoidTolls = booleanPreferencesKey("avoid_tolls")
         val avoidHighways = booleanPreferencesKey("avoid_highways")
         val avoidUnpaved = booleanPreferencesKey("avoid_unpaved")
+        val rallyMode = booleanPreferencesKey("rally_mode")
         val offlineFirst = booleanPreferencesKey("offline_first")
         val onlineServicesEnabled = booleanPreferencesKey("online_services_enabled")
         val elevationEnabled = booleanPreferencesKey("elevation_enabled")
@@ -43,6 +44,7 @@ class SettingsRepository(context: Context) {
         val customTileOfflineAllowed = booleanPreferencesKey("custom_tile_offline_allowed")
         val autoUpdateRegionsOnWifi = booleanPreferencesKey("auto_update_regions_wifi")
         val nationalPackUrl = stringPreferencesKey("national_pack_url")
+        val europePackBaseUrl = stringPreferencesKey("europe_pack_base_url")
         val activeProfileId = stringPreferencesKey("active_profile_id")
         val voiceOutputEnabled = booleanPreferencesKey("voice_output_enabled")
         val activeVehicleId = stringPreferencesKey("active_vehicle_id")
@@ -80,6 +82,7 @@ class SettingsRepository(context: Context) {
             avoidTolls = prefs[Keys.avoidTolls] ?: d.avoidTolls,
             avoidHighways = prefs[Keys.avoidHighways] ?: d.avoidHighways,
             avoidUnpaved = prefs[Keys.avoidUnpaved] ?: d.avoidUnpaved,
+            rallyMode = prefs[Keys.rallyMode] ?: d.rallyMode,
             offlineFirst = prefs[Keys.offlineFirst] ?: d.offlineFirst,
             onlineServicesEnabled = prefs[Keys.onlineServicesEnabled] ?: d.onlineServicesEnabled,
             elevationEnabled = prefs[Keys.elevationEnabled] ?: d.elevationEnabled,
@@ -100,6 +103,7 @@ class SettingsRepository(context: Context) {
             customTileOfflineAllowed = prefs[Keys.customTileOfflineAllowed] ?: d.customTileOfflineAllowed,
             autoUpdateRegionsOnWifi = prefs[Keys.autoUpdateRegionsOnWifi] ?: d.autoUpdateRegionsOnWifi,
             nationalPackUrl = prefs[Keys.nationalPackUrl] ?: d.nationalPackUrl,
+            europePackBaseUrl = prefs[Keys.europePackBaseUrl] ?: d.europePackBaseUrl,
             activeProfileId = prefs[Keys.activeProfileId] ?: d.activeProfileId,
             voiceOutputEnabled = prefs[Keys.voiceOutputEnabled] ?: d.voiceOutputEnabled,
             activeVehicleId = prefs[Keys.activeVehicleId] ?: d.activeVehicleId,
@@ -142,6 +146,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.avoidTolls] = s.avoidTolls
             prefs[Keys.avoidHighways] = s.avoidHighways
             prefs[Keys.avoidUnpaved] = s.avoidUnpaved
+            prefs[Keys.rallyMode] = s.rallyMode
             prefs[Keys.offlineFirst] = s.offlineFirst
             prefs[Keys.onlineServicesEnabled] = s.onlineServicesEnabled
             prefs[Keys.elevationEnabled] = s.elevationEnabled
@@ -162,6 +167,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.customTileOfflineAllowed] = s.customTileOfflineAllowed
             prefs[Keys.autoUpdateRegionsOnWifi] = s.autoUpdateRegionsOnWifi
             prefs[Keys.nationalPackUrl] = s.nationalPackUrl
+            prefs[Keys.europePackBaseUrl] = s.europePackBaseUrl
             prefs[Keys.activeProfileId] = s.activeProfileId
             prefs[Keys.voiceOutputEnabled] = s.voiceOutputEnabled
             prefs[Keys.activeVehicleId] = s.activeVehicleId

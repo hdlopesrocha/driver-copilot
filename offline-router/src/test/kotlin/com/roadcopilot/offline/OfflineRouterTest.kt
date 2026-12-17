@@ -49,8 +49,8 @@ class OfflineRouterTest {
         restrictions = restrictions,
     )
 
-    private fun routeRequest(from: Pair<Double, Double>, to: Pair<Double, Double>, alternatives: Boolean = false, language: String = "pt-PT", avoidTolls: Boolean = false, avoidHighways: Boolean = false, avoidUnpaved: Boolean = false) =
-        RouteRequest(origin = geo(from.first, from.second), destination = geo(to.first, to.second), language = language, alternatives = alternatives, avoidTolls = avoidTolls, avoidHighways = avoidHighways, avoidUnpaved = avoidUnpaved)
+    private fun routeRequest(from: Pair<Double, Double>, to: Pair<Double, Double>, alternatives: Boolean = false, language: String = "pt-PT", avoidTolls: Boolean = false, avoidHighways: Boolean = false, avoidUnpaved: Boolean = false, rallyMode: Boolean = false) =
+        RouteRequest(origin = geo(from.first, from.second), destination = geo(to.first, to.second), language = language, alternatives = alternatives, avoidTolls = avoidTolls, avoidHighways = avoidHighways, avoidUnpaved = avoidUnpaved, rallyMode = rallyMode)
 
     @Test
     fun buildsDirectedGraphWithPoisAndRoutesThroughJunctions() {
@@ -187,6 +187,32 @@ class OfflineRouterTest {
         val avoidHighway = motorwayRouter.route(routeRequest(0.0 to 0.0, 100.0 to -200.0, avoidHighways = true)).getOrThrow().route
         assertEquals(583.1, avoidHighway.distanceMeters, 3.0)
         assertTrue(avoidHighway.avoidHighways)
+    }
+
+    @Test
+    fun rallyModePrefersUnpavedTrackOverShorterPavedRoad() {
+        val ways = listOf(
+            way(10, listOf(1, 2), listOf(0.0 to 0.0, 0.0 to 300.0),
+                "highway" to "primary", "surface" to "asphalt", "name" to "Estrada pavimentada", "maxspeed" to "80"),
+            way(11, listOf(1, 3, 2), listOf(0.0 to 0.0, 60.0 to 150.0, 0.0 to 300.0),
+                "highway" to "track", "surface" to "gravel", "name" to "Trilho de terra"),
+        )
+        val graph = OfflineGraphBuilder.build(OsmCorridor(ways), "rally")
+        val router = OfflineRouter(graph)
+        val normal = router.route(routeRequest(0.0 to 0.0, 0.0 to 300.0)).getOrThrow().route
+        assertEquals("Estrada pavimentada", normal.steps.first().roadName)
+        assertFalse(normal.rallyMode)
+
+        val rally = router.route(routeRequest(0.0 to 0.0, 0.0 to 300.0, rallyMode = true)).getOrThrow().route
+        assertTrue(rally.rallyMode)
+        assertTrue("Expected dirt track in rally route, got ${rally.steps.map { it.roadName }}", rally.steps.any { it.roadName == "Trilho de terra" })
+
+        // avoidUnpaved is ignored in rally mode (rally prefers dirt tracks instead of forbidding them).
+        val avoidedWithRally = router.route(routeRequest(0.0 to 0.0, 0.0 to 300.0, avoidUnpaved = true, rallyMode = true)).getOrThrow().route
+        assertTrue(avoidedWithRally.rallyMode)
+        assertTrue(avoidedWithRally.steps.any { it.roadName == "Trilho de terra" })
+        val avoided = router.route(routeRequest(0.0 to 0.0, 0.0 to 300.0, avoidUnpaved = true)).getOrThrow().route
+        assertEquals("Estrada pavimentada", avoided.steps.first().roadName)
     }
 
     @Test

@@ -11,6 +11,7 @@ data class AppSettings(
     val avoidTolls: Boolean = false,
     val avoidHighways: Boolean = false,
     val avoidUnpaved: Boolean = false,
+    val rallyMode: Boolean = false,
     val offlineFirst: Boolean = true,
     val onlineServicesEnabled: Boolean = true,
     val elevationEnabled: Boolean = true,
@@ -34,6 +35,7 @@ data class AppSettings(
     val customTileOfflineAllowed: Boolean = false,
     val autoUpdateRegionsOnWifi: Boolean = false,
     val nationalPackUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/portugal-national-pack.zip",
+    val europePackBaseUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/",
     // Driving profile & voice
     val activeProfileId: String = BuiltInProfiles.NORMAL_ID,
     val voiceOutputEnabled: Boolean = true, // mutes audio output; announcements are still generated and logged
