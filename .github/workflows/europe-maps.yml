@@ -72,9 +72,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          {
+          set -euo pipefail
+          trap 'echo "FAILED line $LINENO: $BASH_COMMAND" >&2' ERR
           TAG="${TAG}"
           mkdir -p release-assets
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
             --title "European offline maps" \
             --notes "Self-contained European offline packs built from official Geofabrik Europe extracts for Road Copilot. Standard assets are named portugal-national-pack.zip (Portugal) or pack-<slug>.zip; rally packs with tracks are rally-<slug>.zip. Use the 'European offline maps' workflow (workflow_dispatch) with the desired countries and variant to build and attach more assets."
           : > SHA256SUMS-europe.txt
@@ -141,3 +145,19 @@ jobs:
             rm -f "/tmp/$slug.osm.pbf"
           done
           gh release upload "$TAG" SHA256SUMS-europe.txt --clobber
+          } 2>&1 | tee /tmp/europe-build.log
+
+      - name: Upload failure log
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          {
+            echo "workflow=European offline maps"
+            echo "ref=$GITHUB_REF_NAME"
+            echo "run_id=$GITHUB_RUN_ID"
+            cat /tmp/europe-build.log 2>/dev/null || true
+          } > /tmp/europe-failure.log
+          gh release view maps-europe >/dev/null 2>&1 || gh release create maps-europe --target "$GITHUB_SHA" --title "European offline maps" --notes "European offline map packs"
+          gh release upload maps-europe /tmp/europe-failure.log --clobber || true
