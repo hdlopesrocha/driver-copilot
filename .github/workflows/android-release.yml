@@ -63,16 +63,33 @@ jobs:
 
       - name: Build Portugal national offline pack
         run: |
-          curl -L --fail --retry 5 --retry-delay 10 -o /tmp/portugal-latest.osm.pbf \
-            https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf
+          set -euo pipefail
+          PBF=/tmp/portugal-latest.osm.pbf
+          rm -f "$PBF"
+          for url in \
+            "https://download.geofabrik.de/europe/portugal-latest.osm.pbf" \
+            "https://download.openstreetmap.fr/extracts/europe/portugal.osm.pbf"; do
+            echo "Downloading Portugal extract from $url"
+            if curl -L --fail --connect-timeout 30 --max-time 900 \
+              --retry 8 --retry-delay 15 --retry-all-errors \
+              -o "$PBF" "$url" && [ -s "$PBF" ]; then
+              break
+            fi
+            rm -f "$PBF"
+          done
+          if [ ! -s "$PBF" ]; then
+            echo "Failed to download Portugal OSM extract from all mirrors" >&2
+            exit 1
+          fi
+          ls -lh "$PBF"
           python3 -m venv /tmp/pack-venv
           /tmp/pack-venv/bin/pip install --quiet osmium
           mkdir -p build/national-pack
           /tmp/pack-venv/bin/python tools/build_national_pack.py \
-            --pbf /tmp/portugal-latest.osm.pbf \
+            --pbf "$PBF" \
             --out-dir build/national-pack \
             --zip build/portugal-national-pack.zip
-          rm -f /tmp/portugal-latest.osm.pbf
+          rm -f "$PBF"
 
       - name: Collect release assets and checksums
         run: |
