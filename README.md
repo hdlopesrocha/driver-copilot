@@ -172,8 +172,10 @@ toggles are on.
 
 - Manual UI smoke testing was performed on an Android 15 (API 35) x86_64 emulator (all menus,
   Inteligência tabs, live search/routing/weather/map, simulated navigation, trips/3D replay, mock OBD,
-  offline saved route and settings); automated instrumented/Compose tests and real hardware validation
-  (OBD adapters, Android Auto head units) remain outstanding.
+  offline saved route and settings), and Android Auto was exercised with Android Auto 18 and the
+  Desktop Head Unit 2.0 (launcher, inactive/active navigation template and surface, arrival,
+  host-initiated stop); automated instrumented/Compose tests and real hardware validation (OBD
+  adapters, Android Auto head units) remain outstanding.
 - Offline routing is a local car-profile A* engine over downloaded OSM data (Valhalla/GraphHopper are
   not embedded); no offline elevation for newly calculated offline routes; offline rectangles are
   capped at 1,500 km²; tile updates replace data rather than applying deltas.

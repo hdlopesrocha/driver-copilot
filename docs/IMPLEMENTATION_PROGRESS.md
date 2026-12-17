@@ -15,13 +15,13 @@ deliberately conservative: a feature is only marked complete when real code exis
 | `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 196 unique tests, 0 failures, 0 skipped** (27 test classes; measured from XML reports). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
-| APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
+| APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
 | LaTeX documentation | 18 documents compile with `pdflatex` (0 errors), including `ADVANCED_INTELLIGENCE.tex`. |
 | Emulator run | **Performed manually on Android 15 (API 35) x86_64 emulator**: all 9 drawer sections, Inteligência tabs/actions, route search + OSRM planning, simulated navigation arrival, trip report + 3D replay, learning/calibration/memory persistence, mock OBD connect/read, saved offline route start, settings/theme toggles. 4 runtime bugs found and fixed (MapLibre init crash, main-thread HTTP, arrival finalisation self-cancel, safety-notice cold-start race). No automated instrumented/Compose test suite or real hardware run. |
 | Real OBD adapter / vehicle | **Not performed** (no hardware). |
-| Android Auto head unit / Desktop Head Unit | **Not performed** (no hardware/DHU). |
+| Android Auto / Desktop Head Unit | **Performed manually on Android 15 (API 35) emulator with Android Auto 18.0.664264 and Desktop Head Unit 2.0**: Road Copilot listed and launched from the Android Auto launcher, NavigationTemplate inactive/compact/full surfaces, navigation started from a saved route (host ETA card, route/vehicle/curve/hazard rendering, live updates), arrival finalisation, and host-initiated stop (`onStopNavigation`, NavigationService stopped, trip persisted). 2 Android Auto defects found and fixed (minCarApiLevel metadata location; surface text clipping/overlap). Real head unit not tested. |
 | Live network providers | Nominatim search, OSRM routing, OpenFreeMap map tiles/style and Open-Meteo weather refresh exercised live on the emulator; remaining providers tested with fixtures/fake HTTP client. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 current release with emulator-found crash and persistence fixes (debug APK, unsigned release APK, SHA256SUMS.txt). |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 current release with Android Auto manifest and surface-layout fixes (debug APK, unsigned release APK, SHA256SUMS.txt). |
 
 ## Phases
 
@@ -127,7 +127,7 @@ deliberately conservative: a feature is only marked complete when real code exis
   beyond the trip report; export UI exports a summary JSON of trips (full per-event export helpers
   exist in `TripExporter` for reports).
 
-### Phase 10 — Android Auto — IMPLEMENTED and manifest-verified (not run on head unit)
+### Phase 10 — Android Auto — IMPLEMENTED and DHU-verified (real head unit not tested)
 - `android-auto` with Car App Library 1.7.0 (`app` + `app-projected`): `RoadCopilotCarAppService`,
   session, `RoadCopilotNavigationScreen` using `NavigationTemplate`, `SurfaceCallback` drawing,
   `NavigationManager` navigationStarted/Ended/updateTrip, `NavigationManagerCallback.onStopNavigation`,
@@ -136,8 +136,8 @@ deliberately conservative: a feature is only marked complete when real code exis
   markers, speed with source, limit, instruction, next curve/hazard, ETA/profile, attribution,
   dark/light handling, visible-area insets. Unit tests for projection geometry and bridge.
 - **Known gaps:** schematic canvas instead of tiles; vehicle data on car limited (no RPM/coolant/fuel
-  widgets); `HostValidator.ALLOW_ALL_HOSTS_VALIDATOR` for development; real DHU/head-unit test not
-  performed.
+  widgets); `HostValidator.ALLOW_ALL_HOSTS_VALIDATOR` for development (must be restricted for Play);
+  Desktop Head Unit run verified; real head-unit/vehicle run outstanding.
 
 ### Phase 11 — Offline operation — IMPLEMENTED (routing/codec unit tested; live downloads/packs not run)
 - `offline-router`: OSM corridor → car graph builder (filtering, speeds, oneway, roundabout, access,
@@ -258,6 +258,34 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
      reset/clear controls are reachable.
 - All 196 unit tests still pass; debug and release builds succeed.
 
+### Phase 15 — Android Auto emulator / Desktop Head Unit verification — COMPLETE (manual DHU run)
+- Emulated an Android Auto head unit with Desktop Head Unit 2.0 (1280x720, ADB tunneling over port
+  5277) connected to Android Auto 18.0.664264 on the Android 15 (API 35) x86_64 test AVD. Because the
+  `google_apis` image only ships the Android Auto stub, Android Auto was installed as a privileged
+  system app on the test AVD (with the stock privileged-permission allowlist augmented for its missing
+  privileged permissions) to reproduce a production-like host.
+- Verified end-to-end: Road Copilot appears in the Android Auto app launcher as a navigation app;
+  opens into the host map pane (compact) and full screen with the inactive `NavigationTemplate`
+  surface; starting the saved Lisboa offline route on the phone switches the car to the active
+  navigation surface and host ETA/destination card; route geometry, progress/vehicle marker, curve and
+  hazard markers, speed/source, limit, ellipsized instruction, curve/hazard lines, footer and
+  attribution render and refresh; arrival finalised and persisted the trip and returned the car UI to
+  inactive; tapping the host stop/exit control invoked `NavigationManagerCallback.onStopNavigation`,
+  stopped `NavigationService` and persisted the trip with note "Navegação terminada pelo utilizador".
+- Defects found and fixed:
+  1. `androidx.car.app.minCarApiLevel` metadata was declared on the `RoadCopilotCarAppService`
+     `<service>` element. Car App Library 1.7.0 reads it from `<application>` metadata
+     (`AppInfo.retrieveMinCarAppApiLevel`), so Android Auto showed "Road Copilot has encountered an
+     unexpected error" on launch. Moved the metadata to `<application>`.
+  2. `NavSurfaceRenderer` drew unbounded text: on the 410dp compact pane the inactive description
+     was clipped, and on active navigation long instructions overlapped the limit/source text and ran
+     off the panel. Added measured ellipsis fitting for every line, word-wrapped inactive text,
+     right-aligned limit/attribution, and proportional row placement.
+- Limitations: in-context hazard `Alert` was not triggered by the tested route (no high/critical hazard
+  within 450 m); real car head unit, touch/rotary head-unit variants and Play host-validator rules are
+  still untested. Reinstalling the APK while an Android Auto session is bound can trigger a Car App
+  Library EGL surface abort/ANR until the host session is restarted (development-only hot reinstall).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).
@@ -269,7 +297,7 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
    foreground service, notification, Compose UI flows, Room migrations.
 2. Test real ELM327 adapters (Classic and BLE) across vehicles; validate BLE characteristic discovery,
    reconnect and DTC flows.
-3. Test Android Auto on Desktop Head Unit and a real head unit; restrict host validator for Play;
+3. Test Android Auto on a real head unit (Desktop Head Unit run verified); restrict host validator for Play;
    consider map tile rendering and adding RPM/coolant/fuel to permitted templates.
 4. Instrumented tests: Room DAO/migration tests (including MIGRATION_3_4, replay/memory/learning
    tables), Compose UI tests for the Inteligência/Trips/Navigation screens, TelemetryRepository
