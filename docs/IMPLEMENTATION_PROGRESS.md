@@ -17,11 +17,11 @@ deliberately conservative: a feature is only marked complete when real code exis
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
 | LaTeX documentation | 18 documents compile with `pdflatex` (0 errors), including `ADVANCED_INTELLIGENCE.tex`. |
-| Emulator/device run | **Not performed** (no instrumentation/emulator run in this environment). |
+| Emulator run | **Performed manually on Android 15 (API 35) x86_64 emulator**: all 9 drawer sections, Inteligência tabs/actions, route search + OSRM planning, simulated navigation arrival, trip report + 3D replay, learning/calibration/memory persistence, mock OBD connect/read, saved offline route start, settings/theme toggles. 4 runtime bugs found and fixed (MapLibre init crash, main-thread HTTP, arrival finalisation self-cancel, safety-notice cold-start race). No automated instrumented/Compose test suite or real hardware run. |
 | Real OBD adapter / vehicle | **Not performed** (no hardware). |
 | Android Auto head unit / Desktop Head Unit | **Not performed** (no hardware/DHU). |
-| Live network providers | **Not exercised live**; parsers tested with fixtures and fake HTTP client. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 current release (debug APK, unsigned release APK, SHA256SUMS.txt). |
+| Live network providers | Nominatim search, OSRM routing, OpenFreeMap map tiles/style and Open-Meteo weather refresh exercised live on the emulator; remaining providers tested with fixtures/fake HTTP client. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 current release with emulator-found crash and persistence fixes (debug APK, unsigned release APK, SHA256SUMS.txt). |
 
 ## Phases
 
@@ -235,6 +235,28 @@ recording/replay with Compose player; vehicle learning & confirmed calibration; 
 predictive context engine; co-driver simulator using the real CopilotEngine. See
 `ADVANCED_INTELLIGENCE.tex` for algorithms, data model and limitations. Not verified: on-device UI,
 Room v4 migration, live weather calls, long-trip performance, hardware.
+
+### Phase 14 — Emulator verification and crash fixes — COMPLETE (manual emulator smoke test)
+- Emulated the app on a Pixel 6 API 35 x86_64 AVD (720x1600, Android 15) and exercised every drawer
+  menu, Inteligência tabs and actions, Vehicle tabs, Health actions (mock OBD connect/read/clear dialog,
+  maintenance note, vehicle editor save), Offline modes/saved routes/update check, Copilot voice test,
+  Settings toggles/theme/duplicate-profile dialog, live Nominatim + OSRM route planning, simulated
+  navigation to arrival, trip detail, 3D replay playback, learning export, calibration proposal,
+  memory list/dismiss, and co-driver simulator.
+- Fixed runtime bugs found during emulation:
+  1. `NavigationScreen` crashed on open because `MapLibre.getInstance(context)` was never called
+     (`MapLibreConfigurationException`); now initialised in `RoadCopilotApp.onCreate`.
+  2. `OkHttpJsonClient.execute` blocked on the caller's main dispatcher, causing
+     `NetworkOnMainThreadException` in search/route/weather flows ("Falha na pesquisa"); moved to
+     `Dispatchers.IO`.
+  3. Arrival finalisation cancelled its own `finishingJob` in `stopNavigationInternal`, so suspending
+     DB writes were cancelled and 3D replay, aggregated driver learning and road memory were silently
+     lost; fixed self-cancellation condition and added error logging for persistence failures.
+  4. Safety notice could reappear on cold start because its saveable state captured the initial default
+     `AppSettings` before DataStore emitted; now derived from persisted settings.
+  5. Inteligência action rows that were clipped off-screen on narrow devices now stack vertically so
+     reset/clear controls are reachable.
+- All 196 unit tests still pass; debug and release builds succeed.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

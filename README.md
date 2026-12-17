@@ -170,9 +170,10 @@ toggles are on.
 
 ## Known limitations (see `docs/IMPLEMENTATION_PROGRESS.md` for the full list)
 
-- No on-device/emulator instrumentation or hardware validation was performed in the build environment:
-  real OBD adapters, Android Auto head units, MapLibre offline packs and live provider calls remain to
-  be verified manually.
+- Manual UI smoke testing was performed on an Android 15 (API 35) x86_64 emulator (all menus,
+  Inteligência tabs, live search/routing/weather/map, simulated navigation, trips/3D replay, mock OBD,
+  offline saved route and settings); automated instrumented/Compose tests and real hardware validation
+  (OBD adapters, Android Auto head units) remain outstanding.
 - Offline routing is a local car-profile A* engine over downloaded OSM data (Valhalla/GraphHopper are
   not embedded); no offline elevation for newly calculated offline routes; offline rectangles are
   capped at 1,500 km²; tile updates replace data rather than applying deltas.
