@@ -41,6 +41,7 @@ class MapMatcher(routeGeometry: List<GeoPoint>) {
 
     private var lastProgress = 0.0
     private var lastTimestamp: Long? = null
+    private var lastFixPoint: GeoPoint? = null
     private var lastSpeedMps = 0.0
     private var lastConfidence = 1.0
     private var offRouteStreak = 0
@@ -51,16 +52,24 @@ class MapMatcher(routeGeometry: List<GeoPoint>) {
 
     fun reset(progressMeters: Double = 0.0) {
         lastProgress = progressMeters.coerceIn(0.0, totalMeters)
-        lastTimestamp = null; lastSpeedMps = 0.0; lastConfidence = 1.0; offRouteStreak = 0; hasFix = false; lastResult = null
+        lastTimestamp = null; lastFixPoint = null; lastSpeedMps = 0.0; lastConfidence = 1.0; offRouteStreak = 0; hasFix = false; lastResult = null
     }
 
     fun onFix(fix: LocationFix): MapMatchResult {
         require(geometry.size >= 2) { "Map matching requires a route geometry with at least two points" }
         val accuracy = (fix.accuracyMeters ?: 10.0).coerceIn(2.0, 200.0)
         val fixBearing = fix.bearingDegrees
-        val speed = (fix.speedMps ?: 0.0).coerceIn(0.0, 70.0)
         val prevTs = lastTimestamp
         val dtSeconds = if (prevTs != null && fix.timestampMillis > prevTs) ((fix.timestampMillis - prevTs) / 1000.0).coerceAtMost(10.0) else 0.0
+        // Some devices/providers omit speed or report 0 while moving. Fall back to the observed
+        // position displacement so leaving the route is still detected on those fixes.
+        val reportedSpeed = (fix.speedMps?.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, 70.0)
+        val positionSpeed = if (lastFixPoint != null && dtSeconds > 0.0) {
+            (GeoMath.haversineMeters(lastFixPoint!!, fix.point) / dtSeconds).coerceIn(0.0, 70.0)
+        } else 0.0
+        // Reported speed drives the continuity window (avoids accepting implausible jumps);
+        // observed displacement is used as a fallback only to determine whether the vehicle is moving.
+        val speed = reportedSpeed
         val expectedMove = speed * dtSeconds
         val windowMin = if (hasFix) (lastProgress - 30.0).coerceAtLeast(0.0) else 0.0
         val windowMax = if (hasFix) (lastProgress + expectedMove + accuracy * 1.5 + 45.0).coerceAtMost(totalMeters) else totalMeters
@@ -138,7 +147,7 @@ class MapMatcher(routeGeometry: List<GeoPoint>) {
         // Off-route hysteresis. A fix far from the route relative to its accuracy is never allowed to
         // drag route progress forward: progress is frozen until the vehicle returns or is confirmed off-route.
         val offThreshold = max(30.0, 2.5 * accuracy)
-        val moving = speed > 2.0 || (hasFix && abs(bestAlong - lastProgress) > 15.0)
+        val moving = reportedSpeed > 2.0 || positionSpeed > 2.0 || (hasFix && abs(bestAlong - lastProgress) > 15.0)
         val farOff = bestLateral > offThreshold && moving
         if (farOff) offRouteStreak++ else if (bestLateral <= offThreshold) offRouteStreak = 0
         val status: MatchStatus
@@ -161,7 +170,9 @@ class MapMatcher(routeGeometry: List<GeoPoint>) {
             }
         }
         lastTimestamp = fix.timestampMillis
-        lastSpeedMps = if (speed > 0.0) speed else lastSpeedMps
+        lastFixPoint = fix.point
+        val effectiveSpeed = if (reportedSpeed > 0.0) reportedSpeed else positionSpeed
+        lastSpeedMps = if (effectiveSpeed > 0.0) effectiveSpeed else lastSpeedMps
         if (!farOff) {
             lastProgress = progress
             lastConfidence = confidence

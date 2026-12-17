@@ -95,6 +95,24 @@ class NavigationTest {
     }
 
     @Test
+    fun offRouteIsDetectedFromPositionMovementWhenReportedSpeedIsMissing() {
+        val matcher = MapMatcher(route)
+        matcher.onFix(fixAt(200.0, 1_000, speed = 10.0))
+        // Leave the route perpendicularly with speed reported as 0: the observed 25 m/s movement
+        // between fixes must still count as moving so the three-fix off-route hysteresis fires.
+        val r1 = matcher.onFix(fixAt(200.0, 2_000, speed = 0.0, lateralNorth = 40.0, accuracy = 5.0))
+        assertTrue(r1.status != MatchStatus.OFF_ROUTE)
+        assertEquals(1, r1.offRouteStreak)
+        val r2 = matcher.onFix(fixAt(200.0, 3_000, speed = 0.0, lateralNorth = 60.0, accuracy = 5.0))
+        assertTrue(r2.status != MatchStatus.OFF_ROUTE)
+        assertEquals(2, r2.offRouteStreak)
+        val r3 = matcher.onFix(fixAt(200.0, 4_000, speed = 0.0, lateralNorth = 80.0, accuracy = 5.0))
+        assertEquals(MatchStatus.OFF_ROUTE, r3.status)
+        assertEquals(3, r3.offRouteStreak)
+        assertEquals(200.0, r3.progressMeters, 0.5)
+    }
+
+    @Test
     fun gpsLossDeadReckonsWithDecayingConfidenceAndCap() {
         val matcher = MapMatcher(route)
         val initial = matcher.onFix(fixAt(100.0, 1_000, speed = 10.0))

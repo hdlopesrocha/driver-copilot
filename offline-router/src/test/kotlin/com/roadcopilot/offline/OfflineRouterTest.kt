@@ -216,6 +216,26 @@ class OfflineRouterTest {
     }
 
     @Test
+    fun corridorGraphReroutesFromOffRouteSideStreetBackToDestination() {
+        // Graph built from an active/saved route's OSM corridor: main road plus a side street where
+        // the driver deviated. Local A* must be able to leave the side street and rejoin the route.
+        val ways = listOf(
+            way(10, listOf(1, 2, 3), listOf(0.0 to 0.0, 150.0 to 0.0, 300.0 to 0.0),
+                "highway" to "primary", "name" to "Estrada principal", "maxspeed" to "80", "oneway" to "no"),
+            way(11, listOf(2, 4), listOf(150.0 to 0.0, 150.0 to 120.0),
+                "highway" to "residential", "name" to "Rua lateral", "maxspeed" to "30", "oneway" to "no"),
+        )
+        val graph = OfflineGraphBuilder.build(OsmCorridor(ways, source = "route_snapshot"), "Rota guardada")
+        val result = OfflineRouter(graph).route(routeRequest(150.0 to 120.0, 300.0 to 0.0)).getOrThrow()
+        val route = result.route
+        assertEquals(270.0, route.distanceMeters, 2.0)
+        val names = route.steps.mapNotNull { it.roadName }
+        assertTrue(names.contains("Rua lateral"))
+        assertTrue(names.contains("Estrada principal"))
+        assertTrue(route.steps.last().maneuverType == ManeuverType.ARRIVE)
+    }
+
+    @Test
     fun alternativeRoutesAreComputedWhenAvailable() {
         // Rectangle with a bottom 3-edge primary path and a northern alternative.
         val ways = listOf(

@@ -12,7 +12,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 |---|---|
 | Repository inspection | Empty directory before start (no existing code). Clean multi-module project created. |
 | Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
-| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 217 unique tests, 0 failures, 0 skipped** (31 test classes; measured from XML reports). |
+| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 219 unique tests, 0 failures, 0 skipped** (31 test classes; measured from XML reports). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
@@ -24,7 +24,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Portugal / European national offline packs | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` generalized for all 53 Geofabrik Europe entries (countries + Azores/Alps/DACH/Britain–Ireland), generic Natural Earth selection by actual feature geometry, `includesTracks` rally packs and catalog-driven URLs. Portugal v1.0.4 stats retained (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 restrictions, 103.1 MiB graph, ~54 MB zip). Emulator: catalog search/filter, Andorra rally pack download from local HTTP server (`rally-andorra.zip`), coexistence with Portugal, local basemap rendering with track/paved classes, stale-GPS focus and offline route planning/active navigation with Rally mode. |
 | European maps / Rally mode | **Implemented and unit-tested**: 53-entry `EuropePackCatalog` with accent-insensitive search, standard/rally URLs and configurable base URL; multi-map `NationalPackManager` and routing/basemap pack selection; Rally mode weighting in both offline routers (unpaved/track ×1 vs paved motorway/trunk ×8, primary/secondary ×5, tertiary ×3.5, local ×2.5), snapshot persistence, UI badge/caution and Settings switch. Differential dirt-vs-paved route selection verified by unit tests in `OfflineRouterTest` and `CompactNationalGraphTest`; emulator UI download + rally route planning verified. |
 | Automatic current-region download | **Implemented and emulator verified**: opt-in `autoDownloadCurrentRegion` setting (and 1–15 km radius), `CurrentRegionAutoDownloader` monitors settings/connectivity/location while the app process is alive, checks validated Internet and location permission, skips existing covering regions, delegates to `OfflineRegionManager.createRegion`/WorkManager; status shown in UI. Unit tests cover policy/request coverage; emulator showed waiting status with Wi-Fi/data off and automatic creation of `Região automática 38.722, -9.139` after Wi-Fi became validated. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 current release with real-time TTS pacing (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 current release with offline recalculation on off-route deviation (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
 
 ## Phases
 
@@ -419,6 +419,25 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
 - Root cause: `CopilotEngine` could schedule every curve within the lead window, every maneuver within the advance window and multiple hazard groups in the same `onVehicleState` update; the speaker loop then played the accumulated queue back-to-back with no feedback/expiry. On dense routes this dumped a burst of announcements at once instead of real-time guidance.
 - Scheduler fix: at most one new request per `onVehicleState` update in safety-first order (hazards → curves → maneuvers); only the active/current curve is scheduled until passed; only the next upcoming maneuver is scheduled; point-hazard groups emit one merged group per update with remaining groups deferred; sequence summaries consume the update slot. Added `onSpeechStarted`/`onSpeechFinished` gating so no backlog is generated while TTS is speaking. Queued stale items expire in `dropObsolete` (curves 25 m past entry, others 20 m behind); `SpeechRequest.isStaleAt` filters stale guidance; the audio loop records `SKIPPED_STALE`, pauses 500 ms after spoken utterances, and calls the speech-active hooks in a `finally` block.
 - Tests added: `denseRouteEmitsAtMostOneAnnouncementPerTickAndNoneWhileSpeaking` and `staleTargetsExpireInsteadOfBeingSpokenAfterPassing`; `curveText` preserves the following-curve phrasing for catch-up announcements. **217 unique tests, 31 classes, 0 failures; debug/release APKs build.** Emulator Navigation smoke test remains functional.
+
+### Phase 21 — Offline recalculation when off route — COMPLETE (unit tests + build verified)
+- Deviation detection (`MapMatcher`) now falls back to observed position displacement when the
+  location provider reports missing/zero speed, keeping the three-fix off-route hysteresis and
+  frozen route progress intact; reported speed still drives the continuity window so implausible
+  jumps remain rejected.
+- `NavigationSessionManager` keeps the active route's captured `OsmCorridor` (from the snapshot or
+  the initial analysis) and, during deviation recalculation, tries downloaded regional/national
+  graphs first and then builds/caches a local `OfflineRoadGraph` from the captured corridor to route
+  with `OfflineRouter` when no downloaded graph covers the new position/destination. The updated
+  route snapshot retains the corridor; errors explain when no offline road data covers the new
+  position. `recalculateRoute` uses the same offline-first calculation with this fallback and works
+  with network disabled.
+- Tests added: `NavigationTest.offRouteIsDetectedFromPositionMovementWhenReportedSpeedIsMissing`
+  and `OfflineRouterTest.corridorGraphReroutesFromOffRouteSideStreetBackToDestination`; **219 unique
+  tests, 31 classes, 0 failures; debug/release APKs build.**
+- Limitation: the corridor fallback is built from road ways captured around the original route
+  (usually ~35 m buffer) and the router snaps up to 600 m; large deviations outside downloaded map
+  coverage still require a downloaded region/country pack.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

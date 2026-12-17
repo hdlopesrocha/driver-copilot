@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 217 unit tests (JVM + Android local unit tests, 31 test classes)
+./gradlew test                 # 219 unit tests (JVM + Android local unit tests, 31 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -68,7 +68,8 @@ by the user before installation.
 
 - **OpenStreetMap navigation**: MapLibre Native map, Nominatim explicit search, OSRM and Valhalla
   providers, alternatives, avoid preferences, GPS tracking, confidence-based map matching, off-route
-  detection and recalculation, route snapshots for offline reuse.
+  detection and recalculation (including offline recalculation from downloaded graphs or the active/
+  saved route's captured OSM corridor), route snapshots for offline reuse.
 - **Road geometry engine**: resampling, Savitzky–Golay smoothing, signed curvature (heading derivative +
   Menger circumcircle cross-check), segmentation, five-level classification (very slight → very
   sharp), hairpins, tightening/opening/compound shapes, S-curves, reverse curves, consecutive sharp
@@ -97,6 +98,11 @@ by the user before installation.
 - **Trip analytics**: trip recording, driving events, curve analytics (entry/exit/min speed, lateral
   acceleration, braking before entry, warning delivered), trip reports, schematic track map, speed
   distribution, comparison with previous trip.
+- **Offline recalculation**: when the vehicle leaves the active route, the navigation session tries
+  downloaded regional graphs and the European/national compact graph first, then falls back to a
+  local graph built from the active or saved route's captured OSM corridor (around the route) so it
+  can route back to the destination without Internet if the new position snaps to those roads. Off-route
+  hysteresis also uses observed position displacement when the location provider omits speed.
 - **Offline**: downloadable regions (bbox, searched place, route corridor) with real OSM road network,
   routing graph (A* on-device with restrictions, one-way, access, alternatives) and optional MapLibre
   vector tile packs (OpenFreeMap terms enforced: ≤3,000 tiles / 50 MB per download, offline only where

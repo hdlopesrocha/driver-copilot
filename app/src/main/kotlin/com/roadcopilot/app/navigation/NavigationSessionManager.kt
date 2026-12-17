@@ -63,6 +63,9 @@ import com.roadcopilot.network.WeatherBundle
 import com.roadcopilot.network.OverpassCorridorProvider
 import com.roadcopilot.network.Place
 import com.roadcopilot.network.RateLimiter
+import com.roadcopilot.offline.OfflineGraphBuilder
+import com.roadcopilot.offline.OfflineRoadGraph
+import com.roadcopilot.offline.OfflineRouter
 import com.roadcopilot.offlinemaps.GeometryJson
 import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.DrivingProfileEngine
@@ -164,6 +167,9 @@ class NavigationSessionManager @Inject constructor(
     private var activeRoute: Route? = null
     private var activeAnalysis: RouteAnalysis? = null
     private var activeRouteId: String? = null
+    /** OSM corridor captured with the active route snapshot, used as an offline fallback for recalculation. */
+    private var activeCorridor: OsmCorridor? = null
+    private var activeCorridorGraph: OfflineRoadGraph? = null
     private var destinationName: String? = null
     private var destinationPoint: GeoPoint? = null
     private var generation = 0L
@@ -243,25 +249,69 @@ class NavigationSessionManager @Inject constructor(
         rallyMode = settings.rallyMode, alternatives = true, language = language,
     )
 
-    /** Calculates routes using the configured online provider and/or offline downloaded graphs. */
-    private suspend fun calculateRoutes(origin: GeoPoint, destination: GeoPoint, settings: AppSettings): Triple<RouteResponse, Boolean, String?> {
+    /** Builds a local routing graph from the active route's captured OSM corridor as an offline fallback. */
+    private suspend fun routeViaActiveCorridor(request: RouteRequest, corridor: OsmCorridor): Result<RouteResponse> =
+        withContext(container.dispatchers.default) {
+            runCatching {
+                val graph = activeCorridorGraph ?: OfflineGraphBuilder.build(
+                    corridor, "Rota guardada", container.time.nowMillis(), "route_snapshot",
+                ).also { activeCorridorGraph = it }
+                if (graph.edges.isEmpty()) error("os dados rodoviários da rota guardada não contêm estradas utilizáveis")
+                val result = OfflineRouter(graph).route(request).getOrThrow()
+                RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = container.offlineRoutingProvider.id)
+            }
+        }
+
+    /**
+     * Calculates routes using the configured online provider and/or offline downloaded graphs.
+     * When [allowSnapshotCorridor] is true (deviation recalculation) the active route's captured OSM
+     * corridor is also used as a local fallback graph, so a saved/active route can still reroute
+     * offline even without a separately downloaded map region.
+     */
+    private suspend fun calculateRoutes(
+        origin: GeoPoint, destination: GeoPoint, settings: AppSettings, allowSnapshotCorridor: Boolean = false,
+    ): Triple<RouteResponse, Boolean, String?> {
         val online = settings.onlineServicesEnabled && isNetworkAvailable()
         val language = container.activePolicy.language
         val request = routeRequest(origin, destination, settings, language)
-        val offlineGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
+        val providerGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
+        val corridorFallbackAvailable = allowSnapshotCorridor && activeCorridor != null
+        val offlineGraphAvailable = providerGraphAvailable || corridorFallbackAvailable
         val rallyNotice = if (settings.rallyMode) " Rally mode: caminhos de terra preferidos." else ""
         val rallyOnlineNotice = if (settings.rallyMode) "Rally mode: o fornecedor online não garante preferência por caminhos de terra; descarregue mapas offline com trilhos." else null
+        val recalc = allowSnapshotCorridor
+        suspend fun routeOffline(): Result<RouteResponse> {
+            val downloaded = container.offlineRoutingProvider.route(request)
+            if (downloaded.isSuccess || !allowSnapshotCorridor) return downloaded
+            val corridor = activeCorridor ?: return downloaded
+            val snapshot = routeViaActiveCorridor(request, corridor)
+            if (snapshot.isSuccess) return snapshot
+            val providerError = downloaded.exceptionOrNull()
+            val snapshotError = snapshot.exceptionOrNull()
+            return Result.failure(
+                IllegalStateException(
+                    "não foi possível recalcular offline com os mapas descarregados nem com os dados da rota guardada" +
+                        (snapshotError?.message?.let { " ($it)" } ?: ""),
+                    snapshotError ?: providerError,
+                ),
+            )
+        }
         var notice: String? = null
         if (!online) {
-            val response = container.offlineRoutingProvider.route(request).getOrElse { e ->
-                error("Sem ligação à Internet e não foi possível calcular a rota com os mapas offline: ${e.message}")
+            val response = routeOffline().getOrElse { e ->
+                error("Sem ligação à Internet e não foi possível ${if (recalc) "recalcular" else "calcular"} a rota com os mapas offline: ${e.message}")
             }
-            return Triple(response, true, "Rota calculada offline com os dados descarregados.$rallyNotice")
+            return Triple(response, true, if (recalc) "Rota recalculada offline com os dados disponíveis.$rallyNotice" else "Rota calculada offline com os dados descarregados.$rallyNotice")
         }
         val preferOffline = (settings.offlineFirst || settings.rallyMode) && offlineGraphAvailable
         if (preferOffline) {
-            val offlineResult = container.offlineRoutingProvider.route(request)
-            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "Rota calculada localmente com os mapas offline.$rallyNotice")
+            val offlineResult = routeOffline()
+            if (offlineResult.isSuccess) {
+                return Triple(
+                    offlineResult.getOrThrow(), true,
+                    if (recalc) "Rota recalculada localmente com os dados offline.$rallyNotice" else "Rota calculada localmente com os mapas offline.$rallyNotice",
+                )
+            }
         }
         val provider = onlineProvider(settings)
         val onlineResult = provider.route(request)
@@ -280,10 +330,15 @@ class NavigationSessionManager @Inject constructor(
         }
         val onlineError = onlineResult.exceptionOrNull()
         if (offlineGraphAvailable) {
-            val offlineResult = container.offlineRoutingProvider.route(request)
-            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "O serviço online falhou; rota calculada offline.$rallyNotice")
+            val offlineResult = routeOffline()
+            if (offlineResult.isSuccess) {
+                return Triple(
+                    offlineResult.getOrThrow(), true,
+                    if (recalc) "O serviço online falhou; rota recalculada offline.$rallyNotice" else "O serviço online falhou; rota calculada offline.$rallyNotice",
+                )
+            }
         }
-        throw IllegalStateException("Não foi possível calcular a rota: ${onlineError?.message ?: "erro desconhecido"}")
+        throw IllegalStateException("Não foi possível ${if (recalc) "recalcular" else "calcular"} a rota: ${onlineError?.message ?: "erro desconhecido"}")
     }
 
     suspend fun planRoute(destination: GeoPoint, name: String) {
@@ -380,17 +435,19 @@ class NavigationSessionManager @Inject constructor(
 
     // ------------------------------------------------------------------ analysis
 
-    private suspend fun analyzeRoute(route: Route, routeId: String): Pair<RouteAnalysis, RouteAnalysisRequest> {
+    private suspend fun analyzeRoute(route: Route, routeId: String, fallbackCorridor: OsmCorridor? = null): Pair<RouteAnalysis, RouteAnalysisRequest> {
         val settings = container.settingsRepository.current()
         val total = route.distanceMeters.coerceAtLeast(Polyline.lengthMeters(route.geometry))
         val now = container.time.nowMillis()
-        // 1) Road attributes/hazards: prefer downloaded offline region data (local), else Overpass.
+        // 1) Road attributes/hazards: prefer downloaded offline region data (local), else Overpass;
+        // if online enrichment is unavailable, reuse the active/saved route corridor when present.
         val routeBox = BoundingBox.of(route.geometry).expand(500.0)
         var corridor: OsmCorridor? = runCatching { container.offlineCorridorRepository.corridorForRoute(route.geometry, routeBox) }.getOrNull()
         if (corridor == null && !_ui.value.offlineRouteUsed && settings.onlineServicesEnabled && isNetworkAvailable()) {
             val provider = OverpassCorridorProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
             corridor = withTimeoutOrNull(20_000L) { runCatching { provider.corridor(route.geometry, 35).getOrThrow() }.getOrNull() }
         }
+        if (corridor == null && fallbackCorridor != null) corridor = fallbackCorridor
         // 2) Elevation: at most 101 samples to respect public provider limits (100 locations/request, 1 req/s).
         var elevationSamples: List<ElevationSample?>? = null
         if (settings.elevationEnabled && settings.onlineServicesEnabled && isNetworkAvailable()) {
@@ -515,6 +572,8 @@ class NavigationSessionManager @Inject constructor(
             }
             this.destinationName = destinationName
             this.destinationPoint = destination
+            activeCorridor = request?.corridor
+            activeCorridorGraph = null
             persistRouteAndAnalysis(route, routeId, destinationName, request, analysis)
             container.snapshotStore.snapshotFile(routeId).let { if (request != null && !it.exists()) runCatching { container.snapshotStore.save(routeId, request!!, container.time.nowMillis(), rallyMode = route.rallyMode) } }
 
@@ -1058,11 +1117,16 @@ class NavigationSessionManager @Inject constructor(
             val settings = container.settingsRepository.current()
             val origin = lastFix?.point ?: Polyline.pointAt(activeRoute?.geometry ?: return, previous.progressMeters)
             val dest = destinationPoint ?: return
-            val (response, offlineUsed, notice) = calculateRoutes(origin, dest, settings)
+            val (response, offlineUsed, notice) = calculateRoutes(origin, dest, settings, allowSnapshotCorridor = true)
             val route = response.primary
             val newRouteId = "route-" + container.time.nowMillis()
             destinationPoint = dest
-            val (analysis, request) = analyzeRoute(route, newRouteId)
+            val fallbackCorridor = activeCorridor
+            val (analysis, request) = analyzeRoute(route, newRouteId, fallbackCorridor = fallbackCorridor)
+            if (request.corridor != null && request.corridor !== fallbackCorridor) {
+                activeCorridor = request.corridor
+                activeCorridorGraph = null
+            }
             persistRouteAndAnalysis(route, newRouteId, destinationName ?: "Destino", request, analysis)
             activeRoute = route; activeAnalysis = analysis; activeRouteId = newRouteId
             tracker = RouteTracker(newRouteId, route.geometry, route.steps)
@@ -1155,6 +1219,7 @@ class NavigationSessionManager @Inject constructor(
         container.copilotEngine.reset()
         container.gearAdvisor.reset(); container.setGearResult(null)
         tracker = null; activeRoute = null; activeAnalysis = null; activeRouteId = null
+        activeCorridor = null; activeCorridorGraph = null
         destinationName = null; destinationPoint = null
         container.currentProgressMeters = 0.0
         NavigationService.stop(context)

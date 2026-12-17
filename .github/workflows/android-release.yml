@@ -105,6 +105,9 @@ jobs:
             - Rally mode (Settings → Navegação e encaminhamento) prefers unpaved/track roads in the offline A* routers; rally packs built with `--include-tracks` add local/service/track edges to the compact graph and basemap. Always verify track conditions and legality.
             - Navigation screen is hardened against MapLibre map-view creation/lifecycle failures (guarded `MapView` initialization with an in-screen fallback instead of crashing) and records the last uncaught crash stack locally for diagnosis.
 
+            ## Offline recalculation on deviation
+            - Leaving the active route now triggers recalculation even without Internet: downloaded regional/national graphs are tried first and, when unavailable/uncovered, the active or saved route's captured OSM corridor is turned into a local car graph and used to route back to the destination. Off-route detection also works when the location provider reports missing/zero speed by using observed position displacement.
+
             ## Real-time TTS pacing
             - Navigation announcements are now scheduled in real time instead of dumping the queue at once: at most one new utterance per vehicle update, only the current/next curve and next maneuver are scheduled, hazard batches emit one group at a time, scheduling pauses while TTS is speaking, stale announcements behind the vehicle expire/skip, and a short gap separates consecutive utterances.
 
