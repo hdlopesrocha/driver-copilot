@@ -10,6 +10,7 @@ import com.roadcopilot.core.TimeProvider
 import com.roadcopilot.database.RoadCopilotDatabase
 import com.roadcopilot.offlinemaps.OfflineEngine
 import com.roadcopilot.settings.SettingsRepository
+import org.maplibre.android.MapLibre
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -25,6 +26,8 @@ class RoadCopilotApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // MapLibre Native requires a process-wide instance before any MapView is created.
+        MapLibre.getInstance(this)
         OfflineEngine.initialize(this, container.db, container.settingsRepository)
         createNotificationChannels()
         container.initialize()
