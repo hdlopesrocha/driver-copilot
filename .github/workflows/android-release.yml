@@ -61,13 +61,27 @@ jobs:
       - name: Build debug and release APKs
         run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
+      - name: Build Portugal national offline pack
+        run: |
+          curl -L --fail --retry 5 --retry-delay 10 -o /tmp/portugal-latest.osm.pbf \
+            https://download.geofabrik.de/europe/portugal-latest.osm.pbf
+          python3 -m venv /tmp/pack-venv
+          /tmp/pack-venv/bin/pip install --quiet osmium
+          mkdir -p build/national-pack
+          /tmp/pack-venv/bin/python tools/build_national_pack.py \
+            --pbf /tmp/portugal-latest.osm.pbf \
+            --out-dir build/national-pack \
+            --zip build/portugal-national-pack.zip
+          rm -f /tmp/portugal-latest.osm.pbf
+
       - name: Collect release assets and checksums
         run: |
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/app-debug.apk
           cp app/build/outputs/apk/release/app-release-unsigned.apk release-assets/app-release-unsigned.apk
+          cp build/portugal-national-pack.zip release-assets/portugal-national-pack.zip
           cd release-assets
-          sha256sum app-debug.apk app-release-unsigned.apk > SHA256SUMS.txt
+          sha256sum app-debug.apk app-release-unsigned.apk portugal-national-pack.zip > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -82,7 +96,8 @@ jobs:
             ## Assets
             - `app-debug.apk` — debug build, ready to sideload for testing (debug signature).
             - `app-release-unsigned.apk` — release build, unsigned; sign it with your own keystore before installing.
-            - `SHA256SUMS.txt` — SHA-256 checksums for both APKs.
+            - `portugal-national-pack.zip` — self-contained Portugal offline pack (Geofabrik/OSM classified road graph, offline route-analysis cells and own simplified vector basemap), downloaded by the app from *Mapas offline → Mapa de Portugal inteiro*.
+            - `SHA256SUMS.txt` — SHA-256 checksums for the APKs and the national pack.
 
             Verify downloads with `sha256sum -c SHA256SUMS.txt`.
 
