@@ -34,18 +34,59 @@ class NavSurfaceRenderer {
             typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
 
+        fun fit(text: String, textPaint: Paint, maxWidth: Float): String {
+            if (maxWidth <= 0f) return ""
+            if (textPaint.measureText(text) <= maxWidth) return text
+            val ellipsis = "…"
+            var low = 0
+            var high = text.length
+            while (low < high) {
+                val mid = (low + high + 1) / 2
+                if (textPaint.measureText(text.substring(0, mid).trimEnd() + ellipsis) <= maxWidth) low = mid else high = mid - 1
+            }
+            return if (low == 0) "" else text.substring(0, low).trimEnd() + ellipsis
+        }
+
+        fun wrap(text: String, textPaint: Paint, maxWidth: Float): List<String> {
+            if (maxWidth <= 0f) return emptyList()
+            val lines = mutableListOf<String>()
+            for (paragraph in text.split('\n')) {
+                var current = ""
+                for (word in paragraph.split(' ')) {
+                    val candidate = if (current.isEmpty()) word else "$current $word"
+                    if (textPaint.measureText(candidate) <= maxWidth) {
+                        current = candidate
+                    } else {
+                        if (current.isNotEmpty()) lines.add(current)
+                        current = if (textPaint.measureText(word) <= maxWidth) word else fit(word, textPaint, maxWidth)
+                    }
+                }
+                if (current.isNotEmpty()) lines.add(current)
+            }
+            return lines
+        }
+
         val safe = visibleArea ?: Rect(0, 0, width, height)
         val pad = 18f * density
-        val panelHeight = (150f * density).coerceAtMost(height * 0.38f)
-        val panelTop = (safe.bottom - panelHeight).coerceAtLeast(safe.top + height * 0.35f)
+        val safeWidth = (safe.width().toFloat()).coerceAtLeast(1f)
+        val safeHeight = (safe.height().toFloat()).coerceAtLeast(1f)
+        val panelHeight = (184f * density).coerceAtMost(safeHeight * 0.46f)
+        val panelTop = (safe.bottom - panelHeight).coerceAtLeast(safe.top + safeHeight * 0.35f)
+        val panel = RectF(safe.left + pad, panelTop, safe.right - pad, safe.bottom - pad)
         val mapRect = RectF(safe.left + pad, safe.top + pad, safe.right - pad, panelTop - pad)
 
         if (!state.active || state.routeGeometry.size < 2) {
             val title = paint(28f, fg, bold = true)
             val body = paint(22f, muted)
-            canvas.drawText("Road Copilot", safe.left + pad, safe.centerY() - 30f * density, title)
-            canvas.drawText("Sem navegação ativa. Inicie a navegação no telemóvel.", safe.left + pad, safe.centerY() + 10f * density, body)
-            canvas.drawText("© OpenStreetMap contributors (ODbL)", safe.left + pad, safe.bottom - pad, paint(16f, muted))
+            val maxWidth = (safeWidth - 2f * pad).coerceAtLeast(1f)
+            canvas.drawText(fit("Road Copilot", title, maxWidth), safe.left + pad, safe.centerY() - 30f * density, title)
+            var bodyBaseline = safe.centerY() + 10f * density
+            wrap("Sem navegação ativa. Inicie a navegação no telemóvel.", body, maxWidth).take(3).forEach { line ->
+                canvas.drawText(line, safe.left + pad, bodyBaseline, body)
+                bodyBaseline += 28f * density
+            }
+            val attributionPaint = paint(16f, muted)
+            canvas.drawText(fit("© OpenStreetMap contributors (ODbL)", attributionPaint, maxWidth), safe.left + pad, safe.bottom - pad, attributionPaint)
             return
         }
 
@@ -94,31 +135,53 @@ class NavSurfaceRenderer {
         }
 
         // Bottom information panel.
-        val panel = RectF(safe.left + pad, panelTop, safe.right - pad, safe.bottom - pad)
         canvas.drawRoundRect(panel, 16f * density, 16f * density, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (dark) Color.rgb(18, 25, 33) else Color.rgb(255, 255, 255) })
-        val left = panel.left + 18f * density
-        var baseline = panel.top + 42f * density
-        val speedText = state.speedKmh?.let { "${it.toInt()} km/h" } ?: "— km/h"
+        val panelPad = 18f * density
+        val left = panel.left + panelPad
+        val right = panel.right - panelPad
+        val maxWidth = (right - left).coerceAtLeast(1f)
+        val panelHeightPx = panel.height().coerceAtLeast(1f)
+        fun row(fraction: Float): Float = panel.top + panelHeightPx * fraction
+
+        val speedPaint = paint(34f, fg, bold = true)
+        val limitPaint = paint(24f, accent, bold = true)
         val limitText = state.speedLimitKmh?.let { "Limite $it" } ?: "Limite —"
-        canvas.drawText(speedText, left, baseline, paint(34f, fg, bold = true))
-        canvas.drawText(limitText, panel.right - 160f * density, baseline, paint(24f, accent, bold = true))
-        state.speedSourceLabel?.let {
-            canvas.drawText(it, panel.right - 160f * density, baseline + 26f * density, paint(17f, muted))
+        val limitWidth = limitPaint.measureText(limitText)
+        val speedBaseline = row(0.24f)
+        val speedWidthAllowed = (maxWidth - limitWidth - 12f * density).coerceAtLeast(1f)
+        val speedText = fit(state.speedKmh?.let { "${it.toInt()} km/h" } ?: "— km/h", speedPaint, speedWidthAllowed)
+        canvas.drawText(speedText, left, speedBaseline, speedPaint)
+        if (speedText.isNotEmpty()) {
+            val speedWidth = speedPaint.measureText(speedText)
+            val sourceMaxWidth = (left + speedWidthAllowed - (left + speedWidth) - 8f * density).coerceAtLeast(0f)
+            state.speedSourceLabel?.takeIf { sourceMaxWidth > 24f * density }?.let { source ->
+                val sourcePaint = paint(17f, muted)
+                val sourceText = fit(source, sourcePaint, sourceMaxWidth)
+                if (sourceText.isNotEmpty()) canvas.drawText(sourceText, left + speedWidth + 8f * density, speedBaseline - 2f * density, sourcePaint)
+            }
         }
-        baseline += 34f * density
+        canvas.drawText(limitText, right - limitWidth, speedBaseline, limitPaint)
+
         val instruction = state.instruction ?: "A seguir a rota"
         val dist = state.distanceToManeuverMeters?.let { if (it >= 1000) String.format(Locale.US, "%.1f km", it / 1000.0) else "${it.toInt()} m" }
-        canvas.drawText((if (dist != null) "Em $dist: " else "") + instruction, left, baseline, paint(23f, fg, bold = true))
-        baseline += 30f * density
-        val curveText = state.nextCurveText ?: "Sem curvas próximas"
-        canvas.drawText(curveText.take(54), left, baseline, paint(21f, accent))
-        baseline += 26f * density
-        val hazardText = state.nextHazardText ?: "Sem perigos próximos"
-        canvas.drawText(hazardText.take(54), left, baseline, paint(21f, if (state.nextHazardText != null) danger else muted))
-        baseline += 24f * density
+        val instructionPaint = paint(23f, fg, bold = true)
+        canvas.drawText(fit((if (dist != null) "Em $dist: " else "") + instruction, instructionPaint, maxWidth), left, row(0.45f), instructionPaint)
+
+        val curvePaint = paint(21f, accent)
+        canvas.drawText(fit(state.nextCurveText ?: "Sem curvas próximas", curvePaint, maxWidth), left, row(0.63f), curvePaint)
+
+        val hazardPaint = paint(21f, if (state.nextHazardText != null) danger else muted)
+        canvas.drawText(fit(state.nextHazardText ?: "Sem perigos próximos", hazardPaint, maxWidth), left, row(0.78f), hazardPaint)
+
         val eta = state.etaMillis?.let { ts -> java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(ts)) } ?: "—"
         val footer = "${(state.remainingDistanceMeters / 1000.0).let { String.format(Locale.US, "%.1f", it) }} km · ETA $eta · ${state.profileName ?: ""}"
-        canvas.drawText(footer, left, baseline, paint(17f, muted))
-        canvas.drawText("© OpenStreetMap contributors", panel.right - 220f * density, panel.top - 8f * density, paint(15f, muted))
+        val footerPaint = paint(17f, muted)
+        canvas.drawText(fit(footer, footerPaint, maxWidth), left, row(0.92f), footerPaint)
+
+        val attributionPaint = paint(15f, muted)
+        val attribution = fit("© OpenStreetMap contributors", attributionPaint, maxWidth)
+        if (attribution.isNotEmpty()) {
+            canvas.drawText(attribution, right - attributionPaint.measureText(attribution), panel.top - 8f * density, attributionPaint)
+        }
     }
 }
