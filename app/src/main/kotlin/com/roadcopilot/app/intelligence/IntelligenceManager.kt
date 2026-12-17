@@ -1,5 +1,6 @@
 package com.roadcopilot.app.intelligence
 
+import android.util.Log
 import com.roadcopilot.copilot.AnnouncementCategory
 import com.roadcopilot.copilot.AnnouncementPriority
 import com.roadcopilot.database.DriverLearningEntity
@@ -246,7 +247,7 @@ class IntelligenceManager(
                 ),
             )
             refreshAggregatesFromBase()
-        }
+        }.onFailure { Log.e("RoadCopilotIntel", "finishLearningTrip failed", it) }
         return true
     }
 
@@ -464,7 +465,7 @@ class IntelligenceManager(
     suspend fun recordTripMemory(analysis: com.roadcopilot.road.RouteAnalysis, conditions: Set<String>, nowMillis: Long, excluded: Boolean) {
         if (excluded) return
         runCatching {
-            roadMemory.recordFromTrip(analysis, conditions, nowMillis)
+            val added = roadMemory.recordFromTrip(analysis, conditions, nowMillis)
             val dao = db.intelligenceDao()
             val entryRows = roadMemory.allEntries(includeDismissed = true).map { toMemoryEntity(it) }
             val segmentRows = roadMemory.allSegments().map { toSegmentEntity(it) }
@@ -472,7 +473,7 @@ class IntelligenceManager(
             if (entryRows.isNotEmpty()) dao.upsertMemoryFeatures(entryRows)
             dao.clearMemorySegments()
             if (segmentRows.isNotEmpty()) dao.upsertMemorySegments(segmentRows)
-        }
+        }.onFailure { Log.e("RoadCopilotIntel", "recordTripMemory failed", it) }
     }
 
     suspend fun addUserNote(latitude: Double, longitude: Double, text: String, roadName: String? = null, nowMillis: Long = clock()): Boolean {
@@ -561,7 +562,7 @@ class IntelligenceManager(
                     )
                 })
             }
-        }
+        }.onFailure { Log.e("RoadCopilotIntel", "persistReplay failed", it) }
     }
 
     suspend fun loadReplay(tripId: String): TripReplay? = runCatching {

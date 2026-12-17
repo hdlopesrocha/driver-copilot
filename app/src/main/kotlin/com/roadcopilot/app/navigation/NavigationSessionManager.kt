@@ -1,6 +1,7 @@
 package com.roadcopilot.app.navigation
 
 import android.content.Context
+import android.util.Log
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.roadcopilot.app.AppContainer
@@ -1085,7 +1086,10 @@ class NavigationSessionManager @Inject constructor(
     private suspend fun stopNavigationInternal(arrived: Boolean) {
         if (ending && !_ui.value.active) return
         ending = true
-        finishingJob?.cancel(); finishingJob = null
+        // When called from the arrival finishing coroutine itself, do not cancel our own job:
+        // cancellation would abort the suspend persistence of the trip, replay and learning data.
+        if (!arrived) finishingJob?.cancel()
+        finishingJob = null
         simJob?.cancel(); simJob = null
         locationJob?.cancel(); locationJob = null
         gpsLostJob?.cancel(); gpsLostJob = null
@@ -1131,7 +1135,7 @@ class NavigationSessionManager @Inject constructor(
             val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
             container.intelligence.flushCalibration(container.activeVehicleId)
             container.intelligence.refreshPredictiveRisks(container.activeVehicleId, vehicle, finishNow)
-        }
+        }.onFailure { Log.e("RoadCopilot", "stopNavigationInternal finalisation failed", it) }
         replayRecorder = null
         announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
         container.intelligence.resetLive()
