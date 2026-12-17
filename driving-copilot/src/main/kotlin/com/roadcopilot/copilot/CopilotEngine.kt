@@ -1,0 +1,605 @@
+package com.roadcopilot.copilot
+
+import com.roadcopilot.curve.CurveCategory
+import com.roadcopilot.curve.CurveSegment
+import com.roadcopilot.curve.CurveSequence
+import com.roadcopilot.curve.CurveSequenceType
+import com.roadcopilot.geo.GeoPoint
+import com.roadcopilot.hazard.Hazard
+import com.roadcopilot.hazard.HazardSeverity
+import com.roadcopilot.hazard.MappingStatus
+import com.roadcopilot.profile.CopilotPolicy
+import com.roadcopilot.profile.CopilotVerbosity
+import com.roadcopilot.routing.ManeuverType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Predictive announcement scheduler for curves, hazards and navigation maneuvers.
+ *
+ * Guarantees:
+ *  - every curve ahead of the vehicle receives at least one spoken announcement before its entry
+ *    (a catch-up announcement is emitted if a stage was not delivered for any reason);
+ *  - delivered stage keys are never repeated for the same route generation (GPS jitter safe);
+ *  - curve utterances are marked `mustBeSpoken` and are never dropped from the priority queue;
+ *  - a route change cancels queued utterances of the previous generation.
+ */
+class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPolicy = initialPolicy) {
+    val queue: AnnouncementQueue = AnnouncementQueue()
+
+    private val _snapshot = MutableStateFlow(CopilotSnapshot(timestampMillis = 0, routeGeneration = 0, progressMeters = 0.0))
+    val snapshot: StateFlow<CopilotSnapshot> = _snapshot.asStateFlow()
+
+    private var route: com.roadcopilot.road.RouteAnalysis? = null
+    private var generation: Long = 0L
+    private var initialized = false
+    private var nextId = 1L
+    private var skippedCurves: Set<String> = emptySet()
+
+    private val curvesSorted = ArrayList<com.roadcopilot.road.RouteCurve>()
+    private val hazardsSorted = ArrayList<Hazard>()
+    private val sequencesById = HashMap<String, CurveSequence>()
+
+    private val deliveredStageKeys = HashSet<String>()
+    private val announcedCurves = HashSet<String>()
+    private val announcedSequenceSummaries = HashSet<String>()
+    private val completedCurves = HashSet<String>()
+    private val completedSequences = HashSet<String>()
+    private val announcedHazards = HashSet<String>()
+    private val repeatedHazards = HashSet<String>()
+    private val deliveredManeuverKeys = HashSet<String>()
+    private val deferredHazards = LinkedHashMap<String, Hazard>()
+    private var deferredSinceProgress: Double? = null
+    private var deferredSinceMillis: Long? = null
+
+    private var lastAnnouncementText: String? = null
+    private val deliveredCurveIds = LinkedHashSet<String>()
+
+    fun updatePolicy(newPolicy: CopilotPolicy) {
+        policy = newPolicy
+    }
+
+    fun currentPolicy(): CopilotPolicy = policy
+
+    /**
+     * Registers a route analysis under [newGeneration]. Returns utterances cancelled from the queue
+     * because they belonged to the previous route generation.
+     */
+    fun onRoute(analysis: com.roadcopilot.road.RouteAnalysis, newGeneration: Long): List<SpeechRequest> {
+        val cancelled = queue.removeOtherGenerations(newGeneration)
+        route = analysis
+        generation = newGeneration
+        initialized = false
+        skippedCurves = emptySet()
+        curvesSorted.clear()
+        curvesSorted.addAll(analysis.curves.sortedBy { it.entryOffsetMeters })
+        hazardsSorted.clear()
+        hazardsSorted.addAll(analysis.hazards.sortedWith(compareBy({ it.startOffsetMeters ?: Double.MAX_VALUE }, { it.severity.ordinal })))
+        sequencesById.clear()
+        analysis.sequences.associateByTo(sequencesById) { it.id }
+        deliveredStageKeys.clear(); announcedCurves.clear(); announcedSequenceSummaries.clear()
+        completedCurves.clear(); completedSequences.clear(); announcedHazards.clear(); repeatedHazards.clear()
+        deliveredManeuverKeys.clear(); deliveredCurveIds.clear()
+        deferredHazards.clear(); deferredSinceProgress = null; deferredSinceMillis = null
+        lastAnnouncementText = null
+        _snapshot.value = CopilotSnapshot(timestampMillis = 0, routeGeneration = generation, progressMeters = 0.0, hasActiveRoute = true)
+        return cancelled
+    }
+
+    fun reset() {
+        queue.clear()
+        route = null
+        initialized = false
+        curvesSorted.clear(); hazardsSorted.clear(); sequencesById.clear()
+        deliveredStageKeys.clear(); announcedCurves.clear(); announcedSequenceSummaries.clear()
+        completedCurves.clear(); completedSequences.clear(); announcedHazards.clear(); repeatedHazards.clear()
+        deliveredManeuverKeys.clear(); deliveredCurveIds.clear()
+        deferredHazards.clear(); deferredSinceProgress = null; deferredSinceMillis = null
+        skippedCurves = emptySet()
+        lastAnnouncementText = null
+        _snapshot.value = CopilotSnapshot(timestampMillis = 0, routeGeneration = generation, progressMeters = 0.0)
+    }
+
+    fun hasAnnouncedCurve(curveId: String): Boolean = curveId in announcedCurves
+
+    fun deliveredCurves(): Set<String> = deliveredCurveIds.toSet()
+
+    /** Schedules all announcements that become due at [state]. New requests are added to [queue]. */
+    fun onVehicleState(state: CopilotVehicleState): List<SpeechRequest> {
+        val analysis = route ?: return emptyList()
+        val progress = state.progressMeters
+        val speed = state.speedMps.coerceIn(0.0, 70.0)
+        if (!initialized) {
+            initialized = true
+            // Curves completely behind the starting position are not "ahead" and are not announced.
+            skippedCurves = curvesSorted.filter { it.exitOffsetMeters < progress - 5.0 && it.entryOffsetMeters < progress - 5.0 }
+                .map { it.id }.toSet()
+        }
+        val newly = ArrayList<SpeechRequest>()
+
+        scheduleCurves(analysis, state, progress, speed, newly)
+        scheduleHazards(state, progress, speed, newly)
+        scheduleManeuvers(analysis, state, progress, speed, newly)
+
+        // Drop obsolete non-essential items behind the vehicle (never curve announcements).
+        queue.dropObsolete(progress)
+        updateSnapshot(analysis, state, progress)
+        return newly
+    }
+
+    // ------------------------------------------------------------------ curves
+
+    private fun scheduleCurves(analysis: com.roadcopilot.road.RouteAnalysis, state: CopilotVehicleState, progress: Double, speed: Double, out: MutableList<SpeechRequest>) {
+        val curves = curvesSorted
+        for ((index, routeCurve) in curves.withIndex()) {
+            val curve = routeCurve.curve
+            if (curve.id in skippedCurves) continue
+            val entry = curve.startOffsetMeters
+            val exit = curve.endOffsetMeters
+            if (progress > exit + 5.0) continue
+            val d = entry - progress
+
+            // Sequence summary before the first curve of a long / demanding sequence.
+            maybeScheduleSequenceSummary(routeCurve, curves, index, state, progress, speed, out)
+
+            val specs = CopilotMessages.stageSpecs(curve.category, policy)
+            val pending = specs.filter { key(curve.id, it.stage) !in deliveredStageKeys }
+            if (pending.isEmpty()) continue
+
+            val noBaselineYet = curve.id !in announcedCurves
+            val insideCurve = progress >= entry - 2.0 && progress <= exit - 3.0
+            val nearEntry = (d <= CATCH_UP_DISTANCE && d >= -10.0) || (insideCurve && d < -10.0)
+            // Catch-up guarantee: when no announcement has been made and the curve is at the door
+            // (or already started), announce it immediately regardless of the regular stage plan.
+            if (noBaselineYet && nearEntry) {
+                for (p in pending) if (p.stage != AnnouncementStage.COMPLETION) deliveredStageKeys.add(key(curve.id, p.stage))
+                deliverCurveStage(curve, AnnouncementStage.CATCH_UP, d.coerceAtLeast(0.0), state, progress, speed, curves, index, out)
+                continue
+            }
+            // Choose the most imminent due stage (latest in the plan) so skipped earlier stages are superseded.
+            var dueIndex = -1
+            for (i in pending.indices.reversed()) {
+                val lead = CopilotMessages.curveLeadDistance(pending[i], speed, policy)
+                if (d <= lead && d >= -10.0) { dueIndex = i; break }
+            }
+            if (dueIndex >= 0) {
+                val spec = pending[dueIndex]
+                if (spec.stage == AnnouncementStage.COMPLETION) continue // completion is scheduled after exit below
+                // Mark earlier (less imminent) pending stages as superseded.
+                for (j in 0 until dueIndex) deliveredStageKeys.add(key(curve.id, pending[j].stage))
+                deliverCurveStage(curve, spec.stage, d, state, progress, speed, curves, index, out)
+            }
+        }
+        // Completions: scheduled once the vehicle is past a curve / sequence.
+        for (routeCurve in curves) {
+            val curve = routeCurve.curve
+            if (curve.id in skippedCurves) continue
+            if (curve.id !in announcedCurves) continue
+            if (progress <= curve.endOffsetMeters + 5.0 || curve.id in completedCurves) continue
+            val sequence = longSequenceForCurve(curve.id)
+            val specs = CopilotMessages.stageSpecs(curve.category, policy)
+            val wantsCompletion = specs.any { it.stage == AnnouncementStage.COMPLETION }
+            if (sequence != null && sequence.type != CurveSequenceType.S_CURVE && sequence.type != CurveSequenceType.REVERSE_CURVE) {
+                // Multi-curve run completion.
+                if (sequence.id !in completedSequences && progress > sequence.endOffsetMeters + 5.0) {
+                    val relevant = curves.filter { it.id in sequence.curveIds && it.id !in skippedCurves }
+                    val allAnnounced = relevant.all { it.id in announcedCurves }
+                    val wantsSequenceEnd = wantsCompletion || relevant.size >= 3 || policy.profileType == com.roadcopilot.profile.ProfileType.DEFENSIVE
+                    if (allAnnounced && wantsSequenceEnd) {
+                        completedSequences.add(sequence.id)
+                        emit(
+                            category = AnnouncementCategory.CURVE, priority = curvePriority(curve.category),
+                            stage = AnnouncementStage.COMPLETION, targetType = SpeechTargetType.SEQUENCE, targetId = sequence.id,
+                            curveId = null, hazardId = null, targetStart = sequence.endOffsetMeters, distance = 0.0,
+                            text = CopilotMessages.curveCompletionText(policy, sequenceEnd = true),
+                            mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+                        )
+                    }
+                }
+            }
+            if (wantsCompletion) {
+                completedCurves.add(curve.id)
+                emit(
+                    category = AnnouncementCategory.CURVE, priority = curvePriority(curve.category),
+                    stage = AnnouncementStage.COMPLETION, targetType = SpeechTargetType.CURVE, targetId = curve.id,
+                    curveId = curve.id, hazardId = null, targetStart = curve.endOffsetMeters, distance = 0.0,
+                    text = CopilotMessages.curveCompletionText(policy, sequenceEnd = false),
+                    mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+                )
+            }
+            // Sequences of close curves also get a single end-of-sequence message even if individual
+            // completion is not part of the verbosity, when there were at least three curves.
+            if (sequence == null) completedCurves.add(curve.id)
+            if (specs.none { it.stage == AnnouncementStage.COMPLETION }) completedCurves.add(curve.id)
+        }
+    }
+
+    private fun maybeScheduleSequenceSummary(
+        routeCurve: com.roadcopilot.road.RouteCurve, curves: List<com.roadcopilot.road.RouteCurve>, index: Int,
+        state: CopilotVehicleState, progress: Double, speed: Double, out: MutableList<SpeechRequest>,
+    ) {
+        val curve = routeCurve.curve
+        if (curve.id in skippedCurves || curve.id in announcedCurves) return
+        // Earliest curve of a sequence: this curve starts the sequence when it is the first curve id of a sequence.
+        val sequence = longSequenceForCurve(curve.id) ?: return
+        if (sequence.curveIds.firstOrNull() != curve.id) return
+        if (sequence.curveIds.size < 3 || sequence.id in announcedSequenceSummaries) return
+        if (!policy.sequenceSummaryEnabled) return
+        val d = curve.startOffsetMeters - progress
+        val scale = CopilotMessages.leadScale(policy)
+        val lead = (speed * 16.0 * scale).coerceIn(260.0 * scale.coerceAtMost(1.5), 850.0)
+        if (d > lead || d < -5.0) return
+        val span = (sequence.endOffsetMeters - progress).coerceAtLeast(d)
+        announcedSequenceSummaries.add(sequence.id)
+        val priority = when (sequence.maxCategory) {
+            CurveCategory.SHARP, CurveCategory.VERY_SHARP -> AnnouncementPriority.UPCOMING_SHARP_CURVE
+            CurveCategory.MODERATE -> AnnouncementPriority.MODERATE_CURVE
+            else -> AnnouncementPriority.SLIGHT_CURVE
+        }
+        emit(
+            category = AnnouncementCategory.CURVE, priority = priority, stage = AnnouncementStage.SEQUENCE_SUMMARY,
+            targetType = SpeechTargetType.SEQUENCE, targetId = sequence.id, curveId = null, hazardId = null,
+            targetStart = sequence.startOffsetMeters, distance = d,
+            text = CopilotMessages.sequenceSummaryText(sequence.curveIds.size, span, policy),
+            mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+        )
+    }
+
+    private fun deliverCurveStage(
+        curve: CurveSegment, stage: AnnouncementStage, distanceMeters: Double, state: CopilotVehicleState, progress: Double,
+        speed: Double, curves: List<com.roadcopilot.road.RouteCurve>, index: Int, out: MutableList<SpeechRequest>,
+    ) {
+        val firstAnnouncement = curve.id !in announcedCurves
+        val next = curves.getOrNull(index + 1)?.curve
+        val nextGap = next?.let { it.startOffsetMeters - curve.endOffsetMeters }
+        val mentionNext = firstAnnouncement && next != null && nextGap != null && nextGap <= SEQUENCE_MENTION_GAP && next.id !in announcedCurves
+        val previous = curves.getOrNull(index - 1)?.curve
+        val prevGap = previous?.let { curve.startOffsetMeters - it.endOffsetMeters }
+        val following = firstAnnouncement && previous != null && prevGap != null && prevGap <= SEQUENCE_MENTION_GAP &&
+            previous.id in announcedCurves && previous.id !in skippedCurves
+        val priority = when {
+            stage == AnnouncementStage.CATCH_UP && curve.category == CurveCategory.VERY_SHARP -> AnnouncementPriority.IMMEDIATE_ROAD_HAZARD
+            else -> curvePriority(curve.category)
+        }
+        val text = CopilotMessages.curveText(
+            category = curve.category, direction = curve.direction, stage = stage, distanceMeters = distanceMeters,
+            policy = policy, followingCurve = following,
+            nextCurve = if (mentionNext && next != null) next.category to next.direction else null,
+            nextGapMeters = if (mentionNext) nextGap else null,
+        )
+        deliveredStageKeys.add(key(curve.id, stage))
+        announcedCurves.add(curve.id)
+        deliveredCurveIds.add(curve.id)
+        emit(
+            category = AnnouncementCategory.CURVE, priority = priority, stage = stage, targetType = SpeechTargetType.CURVE,
+            targetId = curve.id, curveId = curve.id, hazardId = null, targetStart = curve.startOffsetMeters,
+            distance = distanceMeters, text = text, mustBeSpoken = true, createdAtMillis = state.timestampMillis, out = out,
+        )
+    }
+
+    private fun longSequenceForCurve(curveId: String): CurveSequence? {
+        val analysis = route ?: return null
+        return analysis.sequences.filter { curveId in it.curveIds && it.curveIds.size >= 3 }.maxByOrNull { sequencePriority(it.type) }
+    }
+
+    private fun sequencePriority(type: CurveSequenceType): Int = when (type) {
+        CurveSequenceType.CONSECUTIVE_SHARP -> 4
+        CurveSequenceType.S_CURVE, CurveSequenceType.REVERSE_CURVE -> 3
+        CurveSequenceType.SEQUENCE -> 2
+    }
+
+    private fun curvePriority(category: CurveCategory): AnnouncementPriority = when (category) {
+        CurveCategory.SHARP, CurveCategory.VERY_SHARP -> AnnouncementPriority.UPCOMING_SHARP_CURVE
+        CurveCategory.MODERATE -> AnnouncementPriority.MODERATE_CURVE
+        CurveCategory.SLIGHT, CurveCategory.VERY_SLIGHT -> AnnouncementPriority.SLIGHT_CURVE
+    }
+
+    // ------------------------------------------------------------------ hazards
+
+    private data class DueHazard(val hazard: Hazard, val distance: Double, val remainingInterval: Double?, val priority: AnnouncementPriority)
+
+    private fun scheduleHazards(state: CopilotVehicleState, progress: Double, speed: Double, out: MutableList<SpeechRequest>) {
+        val eligible = hazardsSorted.filter { hazard ->
+            val start = hazard.startOffsetMeters
+            val end = hazard.endOffsetMeters ?: start
+            start != null && end != null && end >= progress - 5.0 &&
+                hazard.category in policy.enabledHazardCategories &&
+                hazard.severity != HazardSeverity.INFO &&
+                announcementRelevant(hazard)
+        }
+        for (hazard in eligible) {
+            val start = hazard.startOffsetMeters!!
+            val end = hazard.endOffsetMeters ?: start
+            val d = start - progress
+            val lead = CopilotMessages.hazardLeadDistance(severityRank(hazard.severity), speed, policy)
+            if (hazard.id !in announcedHazards) {
+                val alreadyInside = d < -5.0 && progress <= end
+                if ((d <= lead && d >= -5.0) || alreadyInside) {
+                    val remaining = (end - max(progress, start)).takeIf { it > 30.0 }
+                    if (CopilotMessages.isIntervalHazard(hazard, remaining)) {
+                        announcedHazards.add(hazard.id)
+                        emit(
+                            category = hazardCategory(hazard), priority = hazardPriority(hazard), stage = AnnouncementStage.HAZARD,
+                            targetType = SpeechTargetType.HAZARD, targetId = hazard.id, curveId = null, hazardId = hazard.id,
+                            targetStart = start, distance = d.coerceAtLeast(0.0),
+                            text = CopilotMessages.hazardText(hazard, d.coerceAtLeast(0.0), remaining, policy),
+                            mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+                        )
+                    } else if (hazard.id !in deferredHazards) {
+                        // Point hazards are batched for a short distance/time window so that hazards close
+                        // together can be merged into one coherent announcement.
+                        deferredHazards[hazard.id] = hazard
+                        if (deferredSinceProgress == null) {
+                            deferredSinceProgress = progress
+                            deferredSinceMillis = state.timestampMillis
+                        }
+                    }
+                }
+            } else if (policy.highSeverityHazardRepeat && hazard.id !in repeatedHazards &&
+                (hazard.severity == HazardSeverity.HIGH || hazard.severity == HazardSeverity.CRITICAL) && progress <= end
+            ) {
+                val repeatLead = max(40.0, min(90.0, lead * 0.25))
+                if (d <= repeatLead && d > -5.0) {
+                    repeatedHazards.add(hazard.id)
+                    emit(
+                        category = hazardCategory(hazard), priority = AnnouncementPriority.IMMEDIATE_ROAD_HAZARD,
+                        stage = AnnouncementStage.HAZARD_REPEAT, targetType = SpeechTargetType.HAZARD, targetId = hazard.id,
+                        curveId = null, hazardId = hazard.id, targetStart = start, distance = d.coerceAtLeast(0.0),
+                        text = CopilotMessages.hazardText(hazard, d.coerceAtLeast(0.0), null, policy, repeat = true),
+                        mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+                    )
+                }
+            }
+        }
+        if (deferredHazards.isEmpty()) return
+        val sinceProgress = deferredSinceProgress ?: progress
+        val sinceMillis = deferredSinceMillis ?: state.timestampMillis
+        val closest = deferredHazards.values.minOf { (it.startOffsetMeters ?: progress) - progress }
+        val shouldFlush = progress - sinceProgress >= 45.0 || state.timestampMillis - sinceMillis >= 2_500L || closest <= 90.0
+        if (!shouldFlush) return
+        val batch = deferredHazards.values.map { hazard ->
+            val start = hazard.startOffsetMeters ?: progress
+            DueHazard(hazard, (start - progress).coerceAtLeast(0.0), null, hazardPriority(hazard))
+        }
+        deferredHazards.clear()
+        deferredSinceProgress = null
+        deferredSinceMillis = null
+        val ordered = batch.filter { it.hazard.id !in announcedHazards }
+        if (ordered.isEmpty()) return
+        val emitBatch = ordered.filter { item -> ordered.none { other -> other.hazard.id == item.hazard.id && other !== item } }
+        emitPointHazards(emitBatch, state, progress, out)
+    }
+
+    private fun emitPointHazards(items: List<DueHazard>, state: CopilotVehicleState, progress: Double, out: MutableList<SpeechRequest>) {
+        // Merge compatible point hazards at the same priority and close distance (up to three).
+        val groups = ArrayList<List<DueHazard>>()
+        for (item in items.sortedWith(compareBy({ it.priority.rank }, { it.distance }, { it.hazard.id }))) {
+            val lastGroup = groups.lastOrNull()
+            if (lastGroup != null && lastGroup.first().priority == item.priority &&
+                abs(lastGroup.first().distance - item.distance) <= 45.0 && lastGroup.size < 3 &&
+                lastGroup.first().hazard.severity == item.hazard.severity
+            ) {
+                groups[groups.size - 1] = lastGroup + item
+            } else groups.add(listOf(item))
+        }
+        val pt = CopilotMessages.isPortuguese(policy.language)
+        for (group in groups) {
+            val first = group.first()
+            val text = if (group.size == 1) {
+                CopilotMessages.hazardText(first.hazard, first.distance, null, policy)
+            } else {
+                val n = CopilotMessages.roundDistance(group.map { it.distance }.average())
+                val phrases = group.map { CopilotMessages.hazardPhrase(it.hazard, pt) }
+                val joined = if (pt) {
+                    if (phrases.size == 2) "${phrases[0]} e ${phrases[1]}" else phrases.dropLast(1).joinToString(", ") + " e " + phrases.last()
+                } else {
+                    if (phrases.size == 2) "${phrases[0]} and ${phrases[1]}" else phrases.dropLast(1).joinToString(", ") + " and " + phrases.last()
+                }
+                when {
+                    n == 0 -> if (pt) joined.replaceFirstChar { it.titlecase() } + " à frente." else joined.replaceFirstChar { it.titlecase() } + " ahead."
+                    pt -> "Daqui a $n metros, $joined."
+                    else -> "In $n meters, $joined."
+                }
+            }
+            group.forEach { announcedHazards.add(it.hazard.id) }
+            emit(
+                category = hazardCategory(first.hazard), priority = first.priority, stage = AnnouncementStage.HAZARD,
+                targetType = SpeechTargetType.HAZARD, targetId = first.hazard.id, curveId = null, hazardId = first.hazard.id,
+                targetStart = first.hazard.startOffsetMeters, distance = first.distance, text = text,
+                mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+            )
+        }
+    }
+
+    /**
+     * Inferred hazards that merely restate a detected curve are covered by the curve announcements and
+     * are not spoken twice. Other hazards tied to curves (e.g. steep descent before a sharp curve) keep
+     * their own announcement.
+     */
+    private fun announcementRelevant(hazard: Hazard): Boolean {
+        if (hazard.mapping != MappingStatus.INFERRED || hazard.relatedCurveId == null) return true
+        return when (hazard.type) {
+            com.roadcopilot.hazard.HazardType.SHARP_BEND, com.roadcopilot.hazard.HazardType.HAIRPIN,
+            com.roadcopilot.hazard.HazardType.CONSECUTIVE_BENDS, com.roadcopilot.hazard.HazardType.SUDDEN_CURVATURE_CHANGE,
+            com.roadcopilot.hazard.HazardType.WINDING_ROAD -> false
+            else -> true
+        }
+    }
+
+    private fun severityRank(severity: HazardSeverity): Int = when (severity) {
+        HazardSeverity.CRITICAL -> 0
+        HazardSeverity.HIGH -> 1
+        HazardSeverity.MEDIUM -> 2
+        HazardSeverity.LOW -> 3
+        HazardSeverity.INFO -> 4
+    }
+
+    private fun hazardPriority(hazard: Hazard): AnnouncementPriority = when {
+        hazard.severity == HazardSeverity.HIGH || hazard.severity == HazardSeverity.CRITICAL -> AnnouncementPriority.IMMEDIATE_ROAD_HAZARD
+        hazard.severity == HazardSeverity.MEDIUM -> AnnouncementPriority.UPCOMING_SHARP_CURVE
+        else -> AnnouncementPriority.MODERATE_CURVE
+    }
+
+    private fun hazardCategory(hazard: Hazard): AnnouncementCategory =
+        if (hazard.category == com.roadcopilot.hazard.HazardCategory.ELEVATION) AnnouncementCategory.ELEVATION else AnnouncementCategory.HAZARD
+
+    // ------------------------------------------------------------------ navigation maneuvers
+
+    private fun scheduleManeuvers(analysis: com.roadcopilot.road.RouteAnalysis, state: CopilotVehicleState, progress: Double, speed: Double, out: MutableList<SpeechRequest>) {
+        val total = analysis.distanceMeters
+        for (maneuver in analysis.maneuvers) {
+            val isArrive = maneuver.type == ManeuverType.ARRIVE
+            val isDepart = maneuver.type == ManeuverType.DEPART
+            val target = if (isArrive) maneuver.endOffsetMeters.coerceAtLeast(total - 0.5) else maneuver.startOffsetMeters
+            val d = target - progress
+            if (d > 900.0) continue
+            val advanceKey = "step:${maneuver.stepIndex}:ADVANCE"
+            val nowKey = "step:${maneuver.stepIndex}:NOW"
+            if (isDepart) {
+                if (nowKey !in deliveredManeuverKeys && progress <= maneuver.endOffsetMeters + 30.0) {
+                    deliveredManeuverKeys.add(nowKey)
+                    emitManeuver(maneuver, AnnouncementStage.MANEUVER_NOW, 0.0, state, out)
+                }
+                continue
+            }
+            val nowLead = if (isArrive) 20.0 else 28.0
+            if (nowKey !in deliveredManeuverKeys && d <= nowLead && d > -25.0) {
+                deliveredManeuverKeys.add(nowKey)
+                deliveredManeuverKeys.add(advanceKey)
+                emitManeuver(maneuver, AnnouncementStage.MANEUVER_NOW, d.coerceAtLeast(0.0), state, out)
+                continue
+            }
+            val advanceLead = CopilotMessages.maneuverAdvanceLead(speed)
+            if (advanceKey !in deliveredManeuverKeys && nowKey !in deliveredManeuverKeys && d <= advanceLead && d > nowLead) {
+                deliveredManeuverKeys.add(advanceKey)
+                emitManeuver(maneuver, AnnouncementStage.MANEUVER_ADVANCE, d, state, out)
+            }
+        }
+    }
+
+    private fun emitManeuver(maneuver: com.roadcopilot.road.RouteManeuver, stage: AnnouncementStage, distance: Double, state: CopilotVehicleState, out: MutableList<SpeechRequest>) {
+        emit(
+            category = AnnouncementCategory.NAVIGATION, priority = AnnouncementPriority.NAVIGATION_MANEUVER, stage = stage,
+            targetType = SpeechTargetType.MANEUVER, targetId = maneuver.stepIndex.toString(), curveId = null, hazardId = null,
+            targetStart = if (maneuver.type == ManeuverType.ARRIVE) maneuver.endOffsetMeters else maneuver.startOffsetMeters,
+            distance = distance,
+            text = CopilotMessages.maneuverText(maneuver.instruction, maneuver.type, stage, distance, policy),
+            mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+        )
+    }
+
+    // ------------------------------------------------------------------ external speech (gear, vehicle alerts)
+
+    /** Schedules a gear recommendation utterance (informational priority; never pre-empts road warnings). */
+    fun announceGearAdvice(voiceTextPt: String?, voiceTextEn: String?, timestampMillis: Long, key: String): SpeechRequest? {
+        val text = CopilotMessages.gearAdviceText(voiceTextPt, voiceTextEn, policy) ?: return null
+        val request = buildRequest(
+            category = AnnouncementCategory.GEAR_ADVICE, priority = AnnouncementPriority.INFO_VEHICLE_UPDATE,
+            stage = AnnouncementStage.GEAR, targetType = SpeechTargetType.GEAR, targetId = key, curveId = null,
+            hazardId = null, targetStart = null, distance = null, text = text, mustBeSpoken = false, createdAtMillis = timestampMillis,
+        )
+        return if (queue.enqueue(request)) {
+            lastAnnouncementText = text
+            request
+        } else null
+    }
+
+    /**
+     * Schedules a vehicle warning or informational message from another subsystem (health, fuel,
+     * diagnostics, trip). Telemetry info never interrupts critical warnings because of queue priorities.
+     */
+    fun enqueueExternal(
+        category: AnnouncementCategory,
+        priority: AnnouncementPriority,
+        textPt: String?,
+        textEn: String?,
+        dedupeKey: String,
+        timestampMillis: Long,
+        targetOffsetMeters: Double? = null,
+        stage: AnnouncementStage = AnnouncementStage.INFO,
+    ): SpeechRequest? {
+        val pt = CopilotMessages.isPortuguese(policy.language)
+        val text = (if (pt) textPt ?: textEn else textEn ?: textPt) ?: return null
+        val request = buildRequest(
+            category, priority, stage, SpeechTargetType.INFO, dedupeKey, null, null, targetOffsetMeters, null, text, false, timestampMillis,
+        )
+        return if (queue.enqueue(request)) {
+            lastAnnouncementText = text
+            request
+        } else null
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    private fun key(curveId: String, stage: AnnouncementStage): String = "$curveId:$stage"
+
+    private fun buildRequest(
+        category: AnnouncementCategory, priority: AnnouncementPriority, stage: AnnouncementStage, targetType: SpeechTargetType,
+        targetId: String?, curveId: String?, hazardId: String?, targetStart: Double?, distance: Double?, text: String,
+        mustBeSpoken: Boolean, createdAtMillis: Long,
+    ): SpeechRequest = SpeechRequest(
+        id = nextId++, routeGeneration = generation, category = category, priority = priority, stage = stage,
+        targetType = targetType, targetId = targetId, text = text, language = policy.language,
+        speechRate = policy.speechRate, voiceName = policy.voiceName, createdAtMillis = createdAtMillis,
+        targetStartOffsetMeters = targetStart, scheduledDistanceMeters = distance, mustBeSpoken = mustBeSpoken,
+        curveId = curveId, hazardId = hazardId,
+    )
+
+    private fun emit(
+        category: AnnouncementCategory, priority: AnnouncementPriority, stage: AnnouncementStage, targetType: SpeechTargetType,
+        targetId: String?, curveId: String?, hazardId: String?, targetStart: Double?, distance: Double?, text: String,
+        mustBeSpoken: Boolean, createdAtMillis: Long, out: MutableList<SpeechRequest>,
+    ): SpeechRequest? {
+        val request = buildRequest(category, priority, stage, targetType, targetId, curveId, hazardId, targetStart, distance, text, mustBeSpoken, createdAtMillis)
+        if (queue.enqueue(request)) {
+            lastAnnouncementText = text
+            out.add(request)
+            return request
+        }
+        return null
+    }
+
+    private fun updateSnapshot(analysis: com.roadcopilot.road.RouteAnalysis, state: CopilotVehicleState, progress: Double) {
+        val nextCurve = curvesSorted.firstOrNull { it.exitOffsetMeters >= progress - 0.5 && it.id !in skippedCurves }?.let { rc ->
+            val inside = progress >= rc.entryOffsetMeters && progress <= rc.exitOffsetMeters
+            NextCurveUi(
+                curveId = rc.id, category = rc.curve.category, direction = rc.curve.direction,
+                distanceToEntryMeters = (rc.entryOffsetMeters - progress).coerceAtLeast(0.0), minRadiusMeters = rc.curve.minRadiusMeters,
+                insideCurve = inside,
+            )
+        }
+        val nextHazard = hazardsSorted.firstOrNull { hazard ->
+            val start = hazard.startOffsetMeters ?: return@firstOrNull false
+            val end = hazard.endOffsetMeters ?: start
+            end >= progress && announcementRelevant(hazard)
+        }?.let { h ->
+            NextHazardUi(
+                hazardId = h.id, type = h.type,
+                distanceMeters = ((h.startOffsetMeters ?: progress) - progress).coerceAtLeast(0.0),
+                severity = h.severity.name, explicitlyMapped = h.mapping == MappingStatus.EXPLICITLY_MAPPED,
+            )
+        }
+        val nextManeuver = analysis.maneuvers.firstOrNull { m ->
+            m.type != ManeuverType.DEPART && (if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters) > progress + 0.5
+        }?.let { m ->
+            val target = if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters
+            NextManeuverUi(m.stepIndex, m.instruction, (target - progress).coerceAtLeast(0.0))
+        }
+        val curvesAhead = curvesSorted.count { it.id !in skippedCurves && it.exitOffsetMeters >= progress - 0.5 }
+        _snapshot.value = CopilotSnapshot(
+            timestampMillis = state.timestampMillis, routeGeneration = generation, progressMeters = progress,
+            nextCurve = nextCurve, nextHazard = nextHazard, nextManeuver = nextManeuver,
+            lastAnnouncementText = lastAnnouncementText, pendingCount = queue.size(),
+            spokenCurveIds = deliveredCurveIds.toSet(), curvesAheadCount = curvesAhead, hasActiveRoute = true,
+        )
+    }
+
+    companion object {
+        const val CATCH_UP_DISTANCE = 60.0
+        const val SEQUENCE_MENTION_GAP = 150.0
+    }
+}

@@ -1,0 +1,178 @@
+package com.roadcopilot.copilot
+
+import com.roadcopilot.curve.CurveCategory
+import com.roadcopilot.curve.CurveDirection
+import com.roadcopilot.hazard.HazardType
+
+enum class AnnouncementCategory { NAVIGATION, CURVE, HAZARD, ELEVATION, VEHICLE_WARNING, FUEL_WARNING, DIAGNOSTIC, TRIP_INFO, GEAR_ADVICE }
+
+/** Seven priority levels; lower rank speaks first. Informational telemetry never pre-empts road warnings. */
+enum class AnnouncementPriority(val rank: Int) {
+    CRITICAL_VEHICLE_SAFETY(0),
+    IMMEDIATE_ROAD_HAZARD(1),
+    UPCOMING_SHARP_CURVE(2),
+    NAVIGATION_MANEUVER(3),
+    MODERATE_CURVE(4),
+    SLIGHT_CURVE(5),
+    INFO_VEHICLE_UPDATE(6),
+}
+
+enum class AnnouncementStage {
+    EARLY, INTERMEDIATE, IMMEDIATE, APPROACH, COMPLETION, SEQUENCE_SUMMARY, CATCH_UP,
+    HAZARD, HAZARD_REPEAT, MANEUVER_ADVANCE, MANEUVER_NOW, GEAR, INFO,
+}
+
+enum class SpeechTargetType { CURVE, HAZARD, MANEUVER, SEQUENCE, GEAR, INFO }
+
+/** One utterance produced by the scheduler. `mustBeSpoken` requests are never dropped from the queue. */
+data class SpeechRequest(
+    val id: Long,
+    val routeGeneration: Long,
+    val category: AnnouncementCategory,
+    val priority: AnnouncementPriority,
+    val stage: AnnouncementStage,
+    val targetType: SpeechTargetType,
+    val targetId: String?,
+    val text: String,
+    val language: String,
+    val speechRate: Float,
+    val voiceName: String?,
+    val createdAtMillis: Long,
+    val targetStartOffsetMeters: Double? = null,
+    val scheduledDistanceMeters: Double? = null,
+    val mustBeSpoken: Boolean = false,
+    val curveId: String? = null,
+    val hazardId: String? = null,
+) {
+    val dedupeKey: String get() = "$routeGeneration:$targetType:${targetId ?: "-"}:$stage"
+}
+
+/** Priority queue with de-duplication, obsolete-item pruning and route-generation cancellation. */
+class AnnouncementQueue {
+    private val items = ArrayList<SpeechRequest>()
+    private val keys = HashSet<String>()
+
+    private val comparator: Comparator<SpeechRequest> = compareBy<SpeechRequest>(
+        { it.priority.rank },
+        { it.targetStartOffsetMeters ?: Double.MAX_VALUE },
+        { it.id },
+    )
+
+    @Synchronized
+    fun enqueue(request: SpeechRequest): Boolean {
+        if (!keys.add(request.dedupeKey)) return false
+        items.add(request)
+        return true
+    }
+
+    @Synchronized
+    fun next(): SpeechRequest? {
+        if (items.isEmpty()) return null
+        val best = items.minWithOrNull(comparator) ?: return null
+        items.remove(best)
+        keys.remove(best.dedupeKey)
+        return best
+    }
+
+    @Synchronized
+    fun peek(): SpeechRequest? = items.minWithOrNull(comparator)
+
+    @Synchronized
+    fun remove(id: Long): Boolean {
+        val found = items.firstOrNull { it.id == id } ?: return false
+        items.remove(found)
+        keys.remove(found.dedupeKey)
+        return true
+    }
+
+    /** Removes every pending item that does not belong to [generation] (obsolete after recalculation). */
+    @Synchronized
+    fun removeOtherGenerations(generation: Long): List<SpeechRequest> {
+        val removed = items.filter { it.routeGeneration != generation }
+        if (removed.isNotEmpty()) {
+            items.removeAll(removed.toSet())
+            removed.forEach { keys.remove(it.dedupeKey) }
+        }
+        return removed
+    }
+
+    /** Drops non-essential items whose target is already behind the vehicle. Curve announcements are kept. */
+    @Synchronized
+    fun dropObsolete(progressMeters: Double): List<SpeechRequest> {
+        val removed = items.filter { req ->
+            !req.mustBeSpoken && req.targetStartOffsetMeters != null && req.targetStartOffsetMeters < progressMeters - 20.0
+        }
+        if (removed.isNotEmpty()) {
+            items.removeAll(removed.toSet())
+            removed.forEach { keys.remove(it.dedupeKey) }
+        }
+        return removed
+    }
+
+    @Synchronized
+    fun clear() {
+        items.clear(); keys.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = items.size
+
+    @Synchronized
+    fun hasKey(key: String): Boolean = key in keys
+
+    @Synchronized
+    fun pendingForTest(): List<SpeechRequest> = items.sortedWith(comparator)
+}
+
+data class CopilotVehicleState(
+    val timestampMillis: Long,
+    val progressMeters: Double,
+    /** Vehicle speed in m/s used for lead-distance calculation. */
+    val speedMps: Double,
+    val speedSourceLabel: String? = null,
+    val gpsAccuracyMeters: Double? = null,
+    val insideCurveId: String? = null,
+)
+
+data class NextCurveUi(
+    val curveId: String,
+    val category: CurveCategory,
+    val direction: CurveDirection,
+    val distanceToEntryMeters: Double,
+    val minRadiusMeters: Double,
+    val insideCurve: Boolean,
+)
+
+data class NextHazardUi(
+    val hazardId: String,
+    val type: HazardType,
+    val distanceMeters: Double,
+    val severity: String,
+    val explicitlyMapped: Boolean,
+)
+
+data class NextManeuverUi(
+    val stepIndex: Int,
+    val instruction: String,
+    val distanceMeters: Double,
+)
+
+data class CopilotSnapshot(
+    val timestampMillis: Long,
+    val routeGeneration: Long,
+    val progressMeters: Double,
+    val nextCurve: NextCurveUi? = null,
+    val nextHazard: NextHazardUi? = null,
+    val nextManeuver: NextManeuverUi? = null,
+    val lastAnnouncementText: String? = null,
+    val pendingCount: Int = 0,
+    val spokenCurveIds: Set<String> = emptySet(),
+    val curvesAheadCount: Int = 0,
+    val hasActiveRoute: Boolean = false,
+)
+
+data class AnnouncementRecord(
+    val request: SpeechRequest,
+    val progressMetersAtScheduling: Double,
+    val delivered: Boolean = false,
+)
