@@ -1,0 +1,12 @@
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+site/node_modules/
+site/dist/
+site/public/docs/
+*.apk
+.DS_Store
