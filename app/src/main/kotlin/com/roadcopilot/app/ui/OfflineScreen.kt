@@ -39,6 +39,7 @@ import com.roadcopilot.design.SectionCard
 import com.roadcopilot.design.StatusBadge
 import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.network.Place
+import com.roadcopilot.offlinemaps.AutoRegionPolicy
 import com.roadcopilot.offlinemaps.CreateRegionRequest
 import com.roadcopilot.offlinemaps.EuropePackCatalog
 import com.roadcopilot.offlinemaps.EuropePackSpec
@@ -57,6 +58,7 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     val searchResults by vm.searchResults.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
     val navUi by vm.navUi.collectAsStateWithLifecycle()
+    val autoRegionStatus by vm.autoRegionStatus.collectAsStateWithLifecycle()
 
     var mode by rememberSaveable { mutableStateOf(0) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -102,6 +104,41 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                 "O servidor público de tiles da OpenStreetMap não é utilizado. A fonte predefinida (OpenFreeMap) permite descargas iniciadas pelo utilizador dentro dos limites acima; outras fontes personalizadas só permitem offline se confirmar que o fornecedor o autoriza nas Definições.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        SectionCard(title = "Download automático da região atual") {
+            var autoRadiusKm by rememberSaveable {
+                mutableFloatStateOf(AutoRegionPolicy.clampRadius(settings.autoDownloadRegionRadiusKm).toFloat())
+            }
+            LaunchedEffect(settings.autoDownloadRegionRadiusKm) {
+                autoRadiusKm = AutoRegionPolicy.clampRadius(settings.autoDownloadRegionRadiusKm).toFloat()
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(
+                    checked = settings.autoDownloadCurrentRegion,
+                    onCheckedChange = { enabled -> vm.updateSettings { it.copy(autoDownloadCurrentRegion = enabled) } },
+                )
+                Text("Descarregar automaticamente a região atual quando houver Internet", style = MaterialTheme.typography.bodyLarge)
+            }
+            Text(
+                "Quando ativado, o Road Copilot verifica a posição atual enquanto a app está em execução e cria automaticamente uma região offline à volta de si (rede rodoviária OSM e mapa vetorial quando a fonte permitir) apenas se existir Internet validada — Wi-Fi ou dados móveis. Não cria outra região se a posição atual já estiver coberta por uma região existente. Requer permissão de localização; o download é delegado ao WorkManager e continua em segundo plano.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text("Raio da região automática: ${formatNumber(autoRadiusKm.toDouble(), 0)} km", style = MaterialTheme.typography.bodyLarge)
+            Slider(
+                value = autoRadiusKm,
+                onValueChange = { autoRadiusKm = it },
+                onValueChangeFinished = { vm.updateSettings { it.copy(autoDownloadRegionRadiusKm = autoRadiusKm.toDouble()) } },
+                valueRange = AutoRegionPolicy.MIN_RADIUS_KM.toFloat()..AutoRegionPolicy.MAX_RADIUS_KM.toFloat(),
+            )
+            if (settings.autoDownloadCurrentRegion) {
+                autoRegionStatus?.let { status ->
+                    Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                } ?: Text("Ativado — à espera de Internet, localização ou nova verificação.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick = { vm.checkAutoRegionNow() }) { Text("Verificar agora") }
+            } else {
+                Text("Desativado.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
 
         EuropeMapsCard(vm, regions, busy)

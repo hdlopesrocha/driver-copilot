@@ -118,6 +118,7 @@ class AppContainer @Inject constructor(
     val locationProvider = AndroidLocationProvider(context)
     val obdDiscovery = ObdDeviceDiscovery(context)
     val offlineRegionManager = OfflineRegionManager(context, db) { time.nowMillis() }
+    val autoRegionDownloader = CurrentRegionAutoDownloader(context, offlineRegionManager, settingsRepository, locationProvider, scope) { time.nowMillis() }
     val offlineRoutingProvider = OfflineRoutingProvider(context, db)
     val offlineCorridorRepository = OfflineCorridorRepository(context, db)
     val cachedRouteAnalyzer = CachedRouteAnalyzer()
@@ -234,6 +235,7 @@ class AppContainer @Inject constructor(
                     simulatorSpeedKmh = settings.simulatedSpeedKmh
                     simulatorDropout = settings.developerMode && settings.simulationGpsDropout
                     runCatching { applySettingsSideEffects(settings) }
+                    runCatching { autoRegionDownloader.onSettingsChanged(settings) }
                 }
             }
             launch {

@@ -93,6 +93,7 @@ class AppViewModel @Inject constructor(
     val trips: StateFlow<List<TripEntity>> = db.tripDao().observeTrips().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val savedRoutes: StateFlow<List<RouteEntity>> = db.routeDao().observeRoutes().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val offlineRegions = container.offlineRegionManager.observeRegions().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val autoRegionStatus: StateFlow<String?> = container.autoRegionDownloader.status
     val voiceLog: StateFlow<List<VoiceAnnouncementEntity>> = db.voiceDao().observeRecent(60).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val vehicles: StateFlow<List<VehicleEntity>> = db.vehicleDao().observeAll().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val alerts: StateFlow<List<VehicleHealthAlertEntity>> = activeVehicleId.flatMapLatest { id -> db.healthDao().observeAlerts(id, 100) }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -353,6 +354,7 @@ class AppViewModel @Inject constructor(
         }
     }
     fun enqueueRegionAutoUpdates() { viewModelScope.launch { val n = container.offlineRegionManager.enqueueAutoUpdates(); toast(if (n > 0) "$n região(ões) em atualização." else "Nenhuma região desatualizada com atualização automática.") } }
+    fun checkAutoRegionNow() { container.autoRegionDownloader.triggerNow() }
 
     // ------------------------------------------------------------------ advanced intelligence actions
 

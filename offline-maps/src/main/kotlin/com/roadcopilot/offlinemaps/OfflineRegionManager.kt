@@ -80,6 +80,8 @@ class OfflineRegionManager(
     fun observeTasks(regionId: String): Flow<List<OfflineDownloadTaskEntity>> = db.offlineDao().observeTasks(regionId)
     suspend fun getRegion(regionId: String): OfflineRegionEntity? = db.offlineDao().getRegion(regionId)
     suspend fun getTasks(regionId: String): List<OfflineDownloadTaskEntity> = db.offlineDao().getTasks(regionId)
+    suspend fun coveringRegion(location: GeoPoint): OfflineRegionEntity? =
+        AutoRegionPolicy.coveringRegion(db.offlineDao().getRegions(), location)
 
     fun availableStorageBytes(): Long = runCatching { StatFs(appContext.filesDir.absolutePath).availableBytes }.getOrDefault(0L)
 

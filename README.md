@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 210 unit tests (JVM + Android local unit tests, 30 test classes)
+./gradlew test                 # 215 unit tests (JVM + Android local unit tests, 31 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -112,6 +112,13 @@ by the user before installation.
   Luxembourg, Faroe Islands, Isle of Man and Guernsey–Jersey are published to the `maps-europe`
   release, and the same workflow builds other European countries on demand. Street-level OSM tags remain available through regions and
   route corridors.
+- **Automatic current-region download**: opt-in setting in *Mapas offline* (also in Settings →
+  Navegação e encaminhamento) that watches the current location while the app process is running and
+  automatically queues an offline region around it (configurable 1–15 km radius, road data and vector
+  map pack when the tile source permits) only when validated Internet is available (Wi-Fi or mobile
+  data) and online services are enabled. It never duplicates an existing region whose bounds cover
+  the position, requires location permission, delegates the download to WorkManager and is
+  throttled/cooldown-protected to avoid repeated attempts; status is shown in *Mapas offline*.
 - **Rally mode**: user setting (Settings → Navegação e encaminhamento, with a persistent badge and
   safety disclaimer on the Navigation screen) that makes the offline car A* routers in
   `OfflineRouter`/`CompactNationalRouter` prefer dirt/unpaved tracks: unpaved/track edges keep normal
@@ -213,6 +220,9 @@ toggles are on.
   a local run of `tools/build_national_pack.py`) and hosted at the configured base URL; routing
   across borders between separate country packs is not supported automatically. Rally mode only
   expresses a preference for dirt roads and never guarantees track condition or legality.
+  Automatic current-region monitoring runs while the app process is alive (downloads continue via
+  WorkManager); it skips positions already covered by a region (including failed or cancelled ones,
+  which can be retried/deleted manually) and cannot download while Internet is unavailable.
 - Manufacturer-specific OBD parameters (TPMS, transmission temperature, true gear, oil pressure,
   battery SoC, EV data) are not decoded unless exposed through a validated extension; generic OBD-II
   does not provide them and the app shows them as unavailable.

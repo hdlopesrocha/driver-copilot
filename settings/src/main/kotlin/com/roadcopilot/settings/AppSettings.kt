@@ -34,6 +34,8 @@ data class AppSettings(
     val customTileAttribution: String = "",
     val customTileOfflineAllowed: Boolean = false,
     val autoUpdateRegionsOnWifi: Boolean = false,
+    val autoDownloadCurrentRegion: Boolean = false,
+    val autoDownloadRegionRadiusKm: Double = 5.0,
     val nationalPackUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/portugal-national-pack.zip",
     val europePackBaseUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/",
     // Driving profile & voice

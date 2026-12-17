@@ -12,7 +12,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 |---|---|
 | Repository inspection | Empty directory before start (no existing code). Clean multi-module project created. |
 | Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
-| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 210 unique tests, 0 failures, 0 skipped** (30 test classes; measured from XML reports). |
+| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 215 unique tests, 0 failures, 0 skipped** (31 test classes; measured from XML reports). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
@@ -23,7 +23,8 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Live network providers | Nominatim search, OSRM routing, OpenFreeMap map tiles/style and Open-Meteo weather refresh exercised live on the emulator; remaining providers tested with fixtures/fake HTTP client. |
 | Portugal / European national offline packs | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` generalized for all 53 Geofabrik Europe entries (countries + Azores/Alps/DACH/Britain–Ireland), generic Natural Earth selection by actual feature geometry, `includesTracks` rally packs and catalog-driven URLs. Portugal v1.0.4 stats retained (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 restrictions, 103.1 MiB graph, ~54 MB zip). Emulator: catalog search/filter, Andorra rally pack download from local HTTP server (`rally-andorra.zip`), coexistence with Portugal, local basemap rendering with track/paved classes, stale-GPS focus and offline route planning/active navigation with Rally mode. |
 | European maps / Rally mode | **Implemented and unit-tested**: 53-entry `EuropePackCatalog` with accent-insensitive search, standard/rally URLs and configurable base URL; multi-map `NationalPackManager` and routing/basemap pack selection; Rally mode weighting in both offline routers (unpaved/track ×1 vs paved motorway/trunk ×8, primary/secondary ×5, tertiary ×3.5, local ×2.5), snapshot persistence, UI badge/caution and Settings switch. Differential dirt-vs-paved route selection verified by unit tests in `OfflineRouterTest` and `CompactNationalGraphTest`; emulator UI download + rally route planning verified. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 current release adding European map selection and Rally mode (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
+| Automatic current-region download | **Implemented and emulator verified**: opt-in `autoDownloadCurrentRegion` setting (and 1–15 km radius), `CurrentRegionAutoDownloader` monitors settings/connectivity/location while the app process is alive, checks validated Internet and location permission, skips existing covering regions, delegates to `OfflineRegionManager.createRegion`/WorkManager; status shown in UI. Unit tests cover policy/request coverage; emulator showed waiting status with Wi-Fi/data off and automatic creation of `Região automática 38.722, -9.139` after Wi-Fi became validated. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 current release adding automatic current-region download (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
 
 ## Phases
 
@@ -378,6 +379,36 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   rally pack is ~17 MB); cross-border routing between separate country packs is not merged
   automatically; rally mode only expresses a preference and does not guarantee track
   conditions/legality; online providers do not implement rally preference.
+
+### Phase 18 — Automatic download of the current region — COMPLETE (unit tests + build + emulator verified)
+- Added `AppSettings.autoDownloadCurrentRegion` (default off) and `autoDownloadRegionRadiusKm` (default
+  5 km) with DataStore keys; UI toggle in *Mapas offline* and Settings → Navegação e encaminhamento,
+  plus radius slider (1–15 km) and status/“Verificar agora” action in *Mapas offline*.
+- Added pure `AutoRegionPolicy` (offline-maps): clamps radius, builds a `CreateRegionRequest` around
+  the GPS point (OSM road data always; embedded/vector tiles only when the selected source allows
+  offline style downloads; auto-update mirrors the Wi-Fi auto-update setting), and detects existing
+  non-national regions whose bounds cover the point (national packs are ignored so street-level
+  auto regions still work). `OfflineRegionManager.coveringRegion` exposes the lookup.
+- Added `CurrentRegionAutoDownloader` (app): runs while the app process is alive when opted in;
+  observes settings changes, location updates (30 s / 500 m) and the default network callback;
+  checks validated Internet (`NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED`), online-services
+  setting and location permission; skips covered positions; uses a 10-minute attempt cooldown;
+  delegates to the existing Overpass/MapLibre/WorkManager region pipeline without new permissions;
+  exposes human-readable status in *Mapas offline*.
+- Tests: `AutoRegionPolicyTest` (5 tests: request/bounds, radius clamping, tile-source policy,
+  covering-region detection incl. national/malformed exclusion, settings defaults); **215 unique tests,
+  31 classes, 0 failures; debug/release builds succeed.**
+- Emulator verification (Android 15 API 35): with Wi-Fi and mobile data disabled, enabling the toggle
+  showed `Sem Internet: download automático da região atual em espera.`; enabling Wi-Fi caused the
+  network callback to trigger automatically, creating `Região automática 38.722, -9.139` and starting
+  the WorkManager download (the public Overpass endpoint returned HTTP 502 during the check, proving
+  the pipeline was invoked; the region card exposes retry/manual recovery). No duplicate region is
+  created for the same covered point.
+- Limitations: monitoring runs while the app process is alive (delegated download continues under
+  WorkManager; not a periodic background-location service); a position covered by any existing
+  non-national region (including FAILED/CANCELLED) is skipped until the user deletes/retries it;
+  requires location permission, online-services setting and validated Internet; public Overpass/
+  OpenFreeMap availability and per-download limits still apply.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

@@ -43,6 +43,8 @@ class SettingsRepository(context: Context) {
         val customTileAttribution = stringPreferencesKey("custom_tile_attribution")
         val customTileOfflineAllowed = booleanPreferencesKey("custom_tile_offline_allowed")
         val autoUpdateRegionsOnWifi = booleanPreferencesKey("auto_update_regions_wifi")
+        val autoDownloadCurrentRegion = booleanPreferencesKey("auto_download_current_region")
+        val autoDownloadRegionRadiusKm = doublePreferencesKey("auto_download_region_radius_km")
         val nationalPackUrl = stringPreferencesKey("national_pack_url")
         val europePackBaseUrl = stringPreferencesKey("europe_pack_base_url")
         val activeProfileId = stringPreferencesKey("active_profile_id")
@@ -102,6 +104,8 @@ class SettingsRepository(context: Context) {
             customTileAttribution = prefs[Keys.customTileAttribution] ?: d.customTileAttribution,
             customTileOfflineAllowed = prefs[Keys.customTileOfflineAllowed] ?: d.customTileOfflineAllowed,
             autoUpdateRegionsOnWifi = prefs[Keys.autoUpdateRegionsOnWifi] ?: d.autoUpdateRegionsOnWifi,
+            autoDownloadCurrentRegion = prefs[Keys.autoDownloadCurrentRegion] ?: d.autoDownloadCurrentRegion,
+            autoDownloadRegionRadiusKm = prefs[Keys.autoDownloadRegionRadiusKm] ?: d.autoDownloadRegionRadiusKm,
             nationalPackUrl = prefs[Keys.nationalPackUrl] ?: d.nationalPackUrl,
             europePackBaseUrl = prefs[Keys.europePackBaseUrl] ?: d.europePackBaseUrl,
             activeProfileId = prefs[Keys.activeProfileId] ?: d.activeProfileId,
@@ -166,6 +170,8 @@ class SettingsRepository(context: Context) {
             prefs[Keys.customTileAttribution] = s.customTileAttribution
             prefs[Keys.customTileOfflineAllowed] = s.customTileOfflineAllowed
             prefs[Keys.autoUpdateRegionsOnWifi] = s.autoUpdateRegionsOnWifi
+            prefs[Keys.autoDownloadCurrentRegion] = s.autoDownloadCurrentRegion
+            prefs[Keys.autoDownloadRegionRadiusKm] = s.autoDownloadRegionRadiusKm
             prefs[Keys.nationalPackUrl] = s.nationalPackUrl
             prefs[Keys.europePackBaseUrl] = s.europePackBaseUrl
             prefs[Keys.activeProfileId] = s.activeProfileId

@@ -104,6 +104,9 @@ jobs:
             - The `.github/workflows/europe-maps.yml` workflow (Actions → *European offline maps* → Run workflow) builds and attaches additional standard (`pack-<slug>.zip`) and rally/tracks (`rally-<slug>.zip`) packs to the `maps-europe` release; the package base URL is configurable in Settings.
             - Rally mode (Settings → Navegação e encaminhamento) prefers unpaved/track roads in the offline A* routers; rally packs built with `--include-tracks` add local/service/track edges to the compact graph and basemap. Always verify track conditions and legality.
 
+            ## Automatic current-region download
+            - New opt-in setting (Mapas offline → Download automático da região atual, also in Settings) automatically queues an offline region around the current GPS position when validated Internet is available (Wi-Fi or mobile data). Radius is configurable 1–15 km; existing regions covering the position are not duplicated; the download uses the normal Overpass/OpenFreeMap limits and WorkManager pipeline and requires location permission.
+
             Verify downloads with `sha256sum -c SHA256SUMS.txt`.
 
             Road Copilot is an informational driving assistant. It does not control the vehicle, is not an ADAS replacement and never guarantees that a speed is safe.
