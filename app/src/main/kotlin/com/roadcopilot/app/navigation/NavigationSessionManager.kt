@@ -1,0 +1,1290 @@
+package com.roadcopilot.app.navigation
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.roadcopilot.app.AppContainer
+import com.roadcopilot.app.intelligence.WeatherRepository
+import com.roadcopilot.intelligence.AdaptiveDrivingAdvice
+import com.roadcopilot.intelligence.ConfidenceEngine
+import com.roadcopilot.intelligence.ConfidenceInputs
+import com.roadcopilot.intelligence.ContextInputs
+import com.roadcopilot.intelligence.DriverTick
+import com.roadcopilot.intelligence.EnvironmentalAssessment
+import com.roadcopilot.intelligence.EnvironmentalHazardType
+import com.roadcopilot.intelligence.LookAheadAnalysis
+import com.roadcopilot.intelligence.PredictiveRisk
+import com.roadcopilot.intelligence.ReplayFrameInput
+import com.roadcopilot.intelligence.ReplayRecorder
+import com.roadcopilot.intelligence.RiskSeverity
+import com.roadcopilot.intelligence.RoadMemorySuggestion
+import com.roadcopilot.intelligence.RouteCandidate
+import com.roadcopilot.intelligence.RouteRanking
+import com.roadcopilot.intelligence.WeatherFreshness
+import com.roadcopilot.auto.CarGeoPoint
+import com.roadcopilot.auto.CarNavigationBridge
+import com.roadcopilot.auto.CarNavigationState
+import com.roadcopilot.copilot.AnnouncementCategory
+import com.roadcopilot.copilot.AnnouncementPriority
+import com.roadcopilot.copilot.AnnouncementStage
+import com.roadcopilot.copilot.CopilotSnapshot
+import com.roadcopilot.copilot.SpeechRequest
+import com.roadcopilot.curve.CurveCategory
+import com.roadcopilot.curve.CurveProvenance
+import com.roadcopilot.database.CurveEntity
+import com.roadcopilot.database.GearShiftEventEntity
+import com.roadcopilot.database.HazardEntity
+import com.roadcopilot.database.RoadSegmentEntity
+import com.roadcopilot.database.RouteEntity
+import com.roadcopilot.database.TripProfileSegmentEntity
+import com.roadcopilot.database.VoiceAnnouncementEntity
+import com.roadcopilot.gear.DrivingSituation
+import com.roadcopilot.gear.GearSource
+import com.roadcopilot.gear.RoadContext
+import com.roadcopilot.gear.UpcomingCurveInfo
+import com.roadcopilot.gear.VehicleOperatingState
+import com.roadcopilot.geo.BoundingBox
+import com.roadcopilot.geo.GeoPoint
+import com.roadcopilot.geo.LocationFix
+import com.roadcopilot.geo.Polyline
+import com.roadcopilot.hazard.ElevationSample
+import com.roadcopilot.hazard.HazardSource
+import com.roadcopilot.hazard.HazardType
+import com.roadcopilot.hazard.MappingStatus
+import com.roadcopilot.hazard.OsmCorridor
+import com.roadcopilot.navigation.MatchStatus
+import com.roadcopilot.navigation.RouteProgress
+import com.roadcopilot.navigation.RouteSimulator
+import com.roadcopilot.navigation.RouteTracker
+import com.roadcopilot.network.NominatimPlaceSearch
+import com.roadcopilot.network.OpenTopoDataElevationProvider
+import com.roadcopilot.network.WeatherBundle
+import com.roadcopilot.network.OverpassCorridorProvider
+import com.roadcopilot.network.Place
+import com.roadcopilot.network.RateLimiter
+import com.roadcopilot.offlinemaps.GeometryJson
+import com.roadcopilot.profile.DrivingProfile
+import com.roadcopilot.profile.DrivingProfileEngine
+import com.roadcopilot.routing.OsrmRoutingProvider
+import com.roadcopilot.routing.Route
+import com.roadcopilot.routing.RouteRequest
+import com.roadcopilot.routing.RouteResponse
+import com.roadcopilot.routing.RoutingProfile
+import com.roadcopilot.routing.RoutingProvider
+import com.roadcopilot.routing.ValhallaRoutingProvider
+import com.roadcopilot.road.RouteAnalysisRequest
+import com.roadcopilot.road.RouteAnalysis
+import com.roadcopilot.settings.AppSettings
+import com.roadcopilot.settings.endpoints
+import com.roadcopilot.telemetry.TelemetryRepository
+import com.roadcopilot.trip.CurveRef
+import com.roadcopilot.trip.TripRecorder
+import com.roadcopilot.trip.TripReport
+import com.roadcopilot.trip.TripTick
+import com.roadcopilot.vehicle.ParameterId
+import com.roadcopilot.vehicle.SpeedSource
+import com.roadcopilot.vehicle.TelemetrySource
+import com.roadcopilot.vehicle.TelemetryStatus
+import com.roadcopilot.vehicle.TransmissionType
+import com.roadcopilot.vehicle.VehicleConfig
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.roundToInt
+
+private val DIAGNOSTIC_PARAMETERS = listOf(
+    ParameterId.CONTROL_MODULE_VOLTAGE, ParameterId.COOLANT_TEMPERATURE, ParameterId.ENGINE_OIL_TEMPERATURE,
+    ParameterId.STFT_BANK1, ParameterId.LTFT_BANK1, ParameterId.ENGINE_LOAD, ParameterId.INTAKE_MANIFOLD_PRESSURE,
+    ParameterId.MAF, ParameterId.THROTTLE_POSITION, ParameterId.ENGINE_RPM, ParameterId.ENGINE_FUEL_RATE,
+    ParameterId.OIL_PRESSURE, ParameterId.TIRE_PRESSURE_FL, ParameterId.TIRE_PRESSURE_FR, ParameterId.TIRE_PRESSURE_RL,
+    ParameterId.TIRE_PRESSURE_RR, ParameterId.FUEL_LEVEL, ParameterId.BATTERY_STATE_OF_CHARGE, ParameterId.INTAKE_AIR_TEMPERATURE,
+)
+
+data class NavigationUiState(
+    val active: Boolean = false,
+    val planning: Boolean = false,
+    val analyzing: Boolean = false,
+    val destinationName: String? = null,
+    val destination: GeoPoint? = null,
+    val plannedRoutes: List<Route> = emptyList(),
+    val selectedRouteIndex: Int = 0,
+    val route: Route? = null,
+    val analysis: RouteAnalysis? = null,
+    val progress: RouteProgress? = null,
+    val snapshot: CopilotSnapshot = CopilotSnapshot(0L, 0L, 0.0),
+    val routeGeneration: Long = 0L,
+    val offlineMode: Boolean = false,
+    val offlineRouteUsed: Boolean = false,
+    val error: String? = null,
+    val notice: String? = null,
+    val tripId: String? = null,
+    val simulation: Boolean = false,
+    val profileName: String = "",
+    val profileType: String = "NORMAL",
+    val currentRouteId: String? = null,
+    val routeRanking: RouteRanking? = null,
+)
+
+/**
+ * Orchestrates route planning, road analysis, GPS/simulated tracking, map matching, the predictive
+ * copilot, gear advice, trip recording, Android Auto bridging and the foreground navigation service.
+ */
+@Singleton
+class NavigationSessionManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val container: AppContainer,
+) {
+    private val db get() = container.db
+    private val scope = CoroutineScope(SupervisorJob() + container.dispatchers.default)
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private val _ui = MutableStateFlow(NavigationUiState(profileName = container.profileEngine.active.value.name))
+    val ui: StateFlow<NavigationUiState> = _ui.asStateFlow()
+
+    private var tracker: RouteTracker? = null
+    private var activeRoute: Route? = null
+    private var activeAnalysis: RouteAnalysis? = null
+    private var activeRouteId: String? = null
+    private var destinationName: String? = null
+    private var destinationPoint: GeoPoint? = null
+    private var generation = 0L
+    private var tripRecorder: TripRecorder? = null
+    private var tripId: String? = null
+    private var simJob: Job? = null
+    private var locationJob: Job? = null
+    private var gpsLostJob: Job? = null
+    private var finishingJob: Job? = null
+    private var recalcJob: Job? = null
+    private var ending = false
+    private var arrivalHandled = false
+    private var recalculating = false
+    private var lastRecalcAttemptAt = 0L
+    private var lastFix: LocationFix? = null
+    private var lastFixTimestamp = 0L
+    private var manualGearOverride: Int? = null
+    private var previousObservedGear: Int? = null
+    private var previousObservedRpm: Double? = null
+    private var lastAlertHazardId: String? = null
+    private var lastNewsletterServiceUpdate = 0L
+    private var replayRecorder: ReplayRecorder? = null
+    private val announcedIntelligenceKeys = HashSet<String>()
+    private val announcedEnvironmentalKeys = HashSet<String>()
+    private val lastEnvAnnounceAtByType = HashMap<EnvironmentalHazardType, Long>()
+    private var lastWeatherFetchAttemptAt = 0L
+    private var lastWeatherFetchProgress = -1.0
+    private var weatherJob: Job? = null
+
+    init {
+        container.onAnnouncementSpoken = { request -> onSpoken(request) }
+        CarNavigationBridge.onStopNavigationRequested = { stopNavigation() }
+        scope.launch {
+            container.copilotEngine.snapshot.collect { snapshot ->
+                container.currentProgressMeters = snapshot.progressMeters
+                _ui.update { it.copy(snapshot = snapshot) }
+            }
+        }
+        scope.launch {
+            container.profileEvents.collect { profile -> onProfileChanged(profile) }
+        }
+        scope.launch {
+            container.profileEngine.active.collect { profile ->
+                _ui.update { it.copy(profileName = profile.name, profileType = profile.profileType.name) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ planning
+
+    private fun isNetworkAvailable(): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
+
+    private fun currentOrigin(): GeoPoint? = lastFix?.point ?: container.locationProvider.lastKnownFix()?.point
+
+    suspend fun search(query: String): Result<List<Place>> = runCatching {
+        val settings = container.settingsRepository.current()
+        if (!settings.onlineServicesEnabled) error("Pesquisa online desativada nas definições.")
+        val language = if (container.activePolicy.language.lowercase(Locale.ROOT).startsWith("pt")) "pt" else "en"
+        val search = NominatimPlaceSearch(container.httpClient, settings.endpoints, RateLimiter(1_100))
+        search.search(query, limit = 6, language = language).getOrThrow()
+    }
+
+    private fun onlineProvider(settings: AppSettings): RoutingProvider = when (settings.routingProvider.lowercase(Locale.ROOT)) {
+        "valhalla" -> ValhallaRoutingProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
+        else -> OsrmRoutingProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
+    }
+
+    private fun routeRequest(origin: GeoPoint, destination: GeoPoint, settings: AppSettings, language: String): RouteRequest = RouteRequest(
+        origin = origin, destination = destination, profile = RoutingProfile.fromKey(settings.routingProfile),
+        avoidTolls = settings.avoidTolls, avoidHighways = settings.avoidHighways, avoidUnpaved = settings.avoidUnpaved,
+        alternatives = true, language = language,
+    )
+
+    /** Calculates routes using the configured online provider and/or offline downloaded graphs. */
+    private suspend fun calculateRoutes(origin: GeoPoint, destination: GeoPoint, settings: AppSettings): Triple<RouteResponse, Boolean, String?> {
+        val online = settings.onlineServicesEnabled && isNetworkAvailable()
+        val language = container.activePolicy.language
+        val request = routeRequest(origin, destination, settings, language)
+        val offlineGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
+        var notice: String? = null
+        if (!online) {
+            val response = container.offlineRoutingProvider.route(request).getOrElse { e ->
+                error("Sem ligação à Internet e não foi possível calcular a rota com os mapas offline: ${e.message}")
+            }
+            return Triple(response, true, "Rota calculada offline com os dados descarregados.")
+        }
+        val preferOffline = settings.offlineFirst && offlineGraphAvailable
+        if (preferOffline) {
+            val offlineResult = container.offlineRoutingProvider.route(request)
+            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "Rota calculada localmente com os mapas offline.")
+        }
+        val provider = onlineProvider(settings)
+        val onlineResult = provider.route(request)
+        if (onlineResult.isSuccess) {
+            if (provider.id == "osrm" && (settings.avoidTolls || settings.avoidHighways)) {
+                // OSRM servers that ignored `exclude` report it on the route flags; warn honestly.
+                val primary = onlineResult.getOrThrow().primary
+                if ((settings.avoidTolls && !primary.avoidTolls) || (settings.avoidHighways && !primary.avoidHighways)) {
+                    notice = "O servidor de rotas não aplicou algumas preferências de exclusão (portagens/autoestradas)."
+                }
+            }
+            return Triple(onlineResult.getOrThrow(), false, notice)
+        }
+        val onlineError = onlineResult.exceptionOrNull()
+        if (offlineGraphAvailable) {
+            val offlineResult = container.offlineRoutingProvider.route(request)
+            if (offlineResult.isSuccess) return Triple(offlineResult.getOrThrow(), true, "O serviço online falhou; rota calculada offline.")
+        }
+        throw IllegalStateException("Não foi possível calcular a rota: ${onlineError?.message ?: "erro desconhecido"}")
+    }
+
+    suspend fun planRoute(destination: GeoPoint, name: String) {
+        if (_ui.value.active) return
+        val origin = currentOrigin() ?: run {
+            _ui.update { it.copy(error = "Posição atual desconhecida. Ative a localização e aguarde um sinal GPS.", planning = false) }
+            return
+        }
+        _ui.update { it.copy(planning = true, error = null, notice = null, destination = destination, destinationName = name, plannedRoutes = emptyList(), route = null, analysis = null) }
+        runCatching {
+            val settings = container.settingsRepository.current()
+            calculateRoutes(origin, destination, settings)
+        }.onSuccess { (response, offlineUsed, notice) ->
+            val routes = listOf(response.primary) + response.alternatives
+            val ranking = computeRouteRanking(routes)
+            val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()?.takeIf { it in routes.indices } ?: 0
+            _ui.update {
+                it.copy(
+                    planning = false, plannedRoutes = routes, selectedRouteIndex = recommendedIndex, route = routes[recommendedIndex],
+                    offlineRouteUsed = offlineUsed, offlineMode = !isNetworkAvailable(), notice = notice, error = null, routeRanking = ranking,
+                )
+            }
+        }.onFailure { e ->
+            _ui.update { it.copy(planning = false, error = e.message ?: "Falha ao calcular a rota.") }
+        }
+    }
+
+    /** Scores route alternatives locally (geometry, curve/hazard analysis, weather, memory, learned fuel). */
+    private suspend fun computeRouteRanking(routes: List<Route>): RouteRanking? {
+        if (routes.isEmpty()) return null
+        return runCatching {
+            val profile = container.profileEngine.active.value
+            val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+            val now = container.time.nowMillis()
+            val weather = container.intelligence.latestWeatherBundle
+            val advice = container.intelligence.driverAdvice(container.activeVehicleId, profile.profileId, profile, vehicle)
+            val fallback = container.averageConsumptionFlow.value
+            withContext(Dispatchers.Default) {
+                val candidates = routes.mapIndexed { index, route ->
+                    val id = "plan-$index"
+                    val analysis = container.cachedRouteAnalyzer.analyze(
+                        RouteAnalysisRequest(routeId = id, geometry = route.geometry, steps = route.steps, corridor = null, elevationSamples = null, nowMillis = now),
+                    )
+                    val horizon = minOf(analysis.distanceMeters, 2_000.0)
+                    val env = if (horizon > 1.0) container.intelligence.environmentalEngine.assess(analysis, 0.0, horizon, 60.0, weather, now, profile) else null
+                    val conditions = WeatherRepository.conditionsFromWeather(weather, now)
+                    val memory = container.intelligence.roadMemory.suggestionsFor(analysis, 0.0, horizon, conditions, now)
+                    RouteCandidate(
+                        route = route, analysis = analysis, label = "Rota ${index + 1}",
+                        environmentalHazards = env?.hazards.orEmpty(), weatherFreshness = env?.weatherStatus ?: WeatherFreshness.UNAVAILABLE,
+                        memoryNotes = memory,
+                    )
+                }
+                container.intelligence.routePlanner.rank(candidates, profile, vehicle, advice, fallback)
+            }
+        }.getOrNull()
+    }
+
+    fun selectPlannedRoute(index: Int) {
+        val routes = _ui.value.plannedRoutes
+        if (index !in routes.indices) return
+        _ui.update { it.copy(selectedRouteIndex = index, route = routes[index]) }
+    }
+
+    fun clearError() { _ui.update { it.copy(error = null) } }
+    fun clearNotice() { _ui.update { it.copy(notice = null) } }
+
+    suspend fun startNavigation() {
+        if (_ui.value.active || _ui.value.planning) return
+        val route = _ui.value.plannedRoutes.getOrNull(_ui.value.selectedRouteIndex) ?: _ui.value.route ?: return
+        val dest = _ui.value.destination ?: return
+        beginSession(route, _ui.value.destinationName ?: "Destino", dest, precomputedAnalysis = null, offlineRouteUsed = _ui.value.offlineRouteUsed, initialNotice = _ui.value.notice)
+    }
+
+    /** Starts navigation from a saved route snapshot with zero network access (local analysis). */
+    suspend fun startSavedRoute(entity: RouteEntity) {
+        if (_ui.value.active) return
+        _ui.update { it.copy(analyzing = true, error = null, notice = null, destinationName = entity.destinationName ?: entity.name ?: "Destino") }
+        runCatching {
+            val loaded = container.snapshotStore.load(entity) ?: error("O instantâneo offline desta rota não está disponível.")
+            val analysis = withContext(container.dispatchers.default) { com.roadcopilot.road.RouteAnalyzer().analyze(loaded.request) }
+            val dest = GeoPoint(entity.destLat, entity.destLon)
+            loaded.route to analysis to dest
+        }.onSuccess { (pair, dest) ->
+            val (route, analysis) = pair
+            _ui.update { it.copy(analyzing = false, destination = dest) }
+            beginSession(route, entity.destinationName ?: entity.name ?: "Destino", dest, precomputedAnalysis = analysis, offlineRouteUsed = true, initialNotice = "Rota guardada carregada offline.", existingRouteId = entity.id)
+        }.onFailure { e ->
+            _ui.update { it.copy(analyzing = false, error = e.message ?: "Não foi possível carregar a rota guardada.") }
+        }
+    }
+
+    // ------------------------------------------------------------------ analysis
+
+    private suspend fun analyzeRoute(route: Route, routeId: String): Pair<RouteAnalysis, RouteAnalysisRequest> {
+        val settings = container.settingsRepository.current()
+        val total = route.distanceMeters.coerceAtLeast(Polyline.lengthMeters(route.geometry))
+        val now = container.time.nowMillis()
+        // 1) Road attributes/hazards: prefer downloaded offline region data (local), else Overpass.
+        val routeBox = BoundingBox.of(route.geometry).expand(500.0)
+        var corridor: OsmCorridor? = runCatching { container.offlineCorridorRepository.corridorForBoundingBox(routeBox) }.getOrNull()
+        if (corridor == null && settings.onlineServicesEnabled && isNetworkAvailable()) {
+            val provider = OverpassCorridorProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
+            corridor = withTimeoutOrNull(20_000L) { runCatching { provider.corridor(route.geometry, 35).getOrThrow() }.getOrNull() }
+        }
+        // 2) Elevation: at most 101 samples to respect public provider limits (100 locations/request, 1 req/s).
+        var elevationSamples: List<ElevationSample?>? = null
+        if (settings.elevationEnabled && settings.onlineServicesEnabled && isNetworkAvailable()) {
+            val count = (total / 25.0).toInt().coerceIn(3, 101)
+            val step = if (count > 1) total / (count - 1) else total
+            val points = (0 until count).map { Polyline.pointAt(route.geometry, (it * step).coerceIn(0.0, total)) }
+            val provider = OpenTopoDataElevationProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
+            val elevations = withTimeoutOrNull(20_000L) { runCatching { provider.elevations(points).getOrThrow() }.getOrNull() }
+            if (elevations != null && elevations.any { it != null }) {
+                elevationSamples = elevations.mapIndexed { i, e -> e?.let { ElevationSample((i * step).coerceIn(0.0, total), it) } }
+            }
+        }
+        val request = RouteAnalysisRequest(
+            routeId = routeId, geometry = route.geometry, steps = route.steps, corridor = corridor,
+            elevationSamples = elevationSamples, corridorRadiusMeters = 35, curveProvenance = CurveProvenance.OSM_ROUTE_GEOMETRY,
+            nowMillis = now,
+        )
+        val analysis = withContext(container.dispatchers.default) { container.cachedRouteAnalyzer.analyze(request) }
+        return analysis to request
+    }
+
+    private suspend fun persistRouteAndAnalysis(route: Route, routeId: String, destinationName: String, request: RouteAnalysisRequest?, analysis: RouteAnalysis) {
+        runCatching {
+            val now = container.time.nowMillis()
+            var snapshotPath: String? = null
+            if (request != null) snapshotPath = runCatching { container.snapshotStore.save(routeId, request, now) }.getOrNull()
+            val geometryJson = GeometryJson.encode(route.geometry)
+            val stepsJson = buildString {
+                append("[")
+                route.steps.forEachIndexed { i, s ->
+                    if (i > 0) append(",")
+                    append("{\"index\":${s.index},\"instruction\":${jsonString(s.instruction)},\"roadName\":${s.roadName?.let(::jsonString) ?: "null"},")
+                    append("\"distanceMeters\":${s.distanceMeters},\"durationSeconds\":${s.durationSeconds},\"type\":\"${s.maneuverType.name}\",\"modifier\":\"${s.modifier.name}\",")
+                    append("\"start\":${s.startOffsetMeters},\"end\":${s.endOffsetMeters}}")
+                }
+                append("]")
+            }
+            val dest = destinationPoint ?: route.geometry.last()
+            val originPoint = route.geometry.first()
+            val dao = db.routeDao()
+            val existing = dao.getRoute(routeId)
+            dao.upsertRoute(
+                RouteEntity(
+                    id = routeId, name = destinationName, originName = existing?.originName ?: "Posição atual", destinationName = destinationName,
+                    originLat = originPoint.latitude, originLon = originPoint.longitude, destLat = dest.latitude, destLon = dest.longitude,
+                    distanceMeters = route.distanceMeters, durationSeconds = route.durationSeconds, profile = route.profile.name,
+                    providerId = route.providerId, geometryJson = geometryJson, stepsJson = stepsJson, avoidTolls = route.avoidTolls,
+                    avoidHighways = route.avoidHighways, avoidUnpaved = route.avoidUnpaved, isOfflineCapable = snapshotPath != null,
+                    snapshotPath = snapshotPath ?: existing?.snapshotPath, createdAt = existing?.createdAt ?: now,
+                ),
+            )
+            dao.deleteRoadSegments(routeId); dao.deleteCurves(routeId); dao.deleteHazards(routeId)
+            if (analysis.roadSegments.isNotEmpty()) {
+                dao.insertRoadSegments(analysis.roadSegments.map { s ->
+                    RoadSegmentEntity(
+                        routeId = routeId, wayId = s.wayId, name = s.name, roadClass = s.roadClass, maxspeedKph = s.maxspeedKph,
+                        surface = s.surface, widthMeters = s.widthMeters, startMeters = s.startMeters, endMeters = s.endMeters, matchConfidence = s.matchConfidence,
+                    )
+                })
+            }
+            if (analysis.curves.isNotEmpty()) {
+                dao.insertCurves(analysis.curves.map { rc ->
+                    val c = rc.curve
+                    CurveEntity(
+                        routeId = routeId, curveId = c.id, roadId = c.roadId, category = c.category.name, direction = c.direction.name,
+                        shape = c.shape.name, lengthMeters = c.lengthMeters, minRadiusMeters = c.minRadiusMeters, avgRadiusMeters = c.avgRadiusMeters,
+                        maxCurvature = c.maxCurvature, totalHeadingChangeDeg = c.totalHeadingChangeDeg, confidence = c.confidence,
+                        startOffsetMeters = c.startOffsetMeters, endOffsetMeters = c.endOffsetMeters, startLat = c.start.latitude, startLon = c.start.longitude,
+                        endLat = c.end.latitude, endLon = c.end.longitude, roadName = rc.roadName, wayId = rc.wayId, sequenceId = c.sequenceId,
+                        relatedHazardIdsJson = rc.relatedHazardIds.joinToString(",", "[", "]") { jsonString(it) }, analysisVersion = analysis.analysisVersion,
+                    )
+                })
+            }
+            if (analysis.hazards.isNotEmpty()) {
+                dao.insertHazards(analysis.hazards.map { h ->
+                    HazardEntity(
+                        routeId = routeId, hazardId = h.id, type = h.type.name, category = h.category.name, severity = h.severity.name,
+                        mapping = h.mapping.name, source = h.source.name, confidence = h.confidence, startOffsetMeters = h.startOffsetMeters,
+                        endOffsetMeters = h.endOffsetMeters, lat = h.location.latitude, lon = h.location.longitude, roadId = h.roadId,
+                        relatedCurveId = h.relatedCurveId, attributesJson = h.attributes.entries.joinToString(",", "{", "}") { (k, v) -> "${jsonString(k)}:${jsonString(v)}" },
+                    )
+                })
+            }
+        }
+    }
+
+    private fun jsonString(value: String): String = buildString {
+        append('"')
+        for (c in value) when (c) {
+            '"' -> append("\\\""); '\\' -> append("\\\\"); '\n' -> append("\\n"); '\r' -> append("\\r"); '\t' -> append("\\t")
+            else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
+        }
+        append('"')
+    }
+
+    // ------------------------------------------------------------------ session lifecycle
+
+    private suspend fun beginSession(
+        route: Route, destinationName: String, destination: GeoPoint, precomputedAnalysis: RouteAnalysis?,
+        offlineRouteUsed: Boolean, initialNotice: String?, existingRouteId: String? = null,
+    ) {
+        if (_ui.value.active || ending) return
+        ending = false
+        _ui.update { it.copy(analyzing = true, error = null) }
+        try {
+            val routeId = existingRouteId ?: ("route-" + container.time.nowMillis())
+            var request: RouteAnalysisRequest? = null
+            val analysis: RouteAnalysis
+            if (precomputedAnalysis != null) {
+                analysis = precomputedAnalysis
+                // Rebuild the request from the snapshot so a fresh snapshot can be stored if needed.
+                container.snapshotStore.load(db.routeDao().getRoute(routeId) ?: RouteEntity(
+                    id = routeId, originLat = route.geometry.first().latitude, originLon = route.geometry.first().longitude,
+                    destLat = destination.latitude, destLon = destination.longitude, distanceMeters = route.distanceMeters,
+                    durationSeconds = route.durationSeconds, profile = route.profile.name, providerId = route.providerId,
+                    geometryJson = "[]", stepsJson = "[]", createdAt = container.time.nowMillis(),
+                ))?.let { request = it.request }
+            } else {
+                val result = analyzeRoute(route, routeId)
+                analysis = result.first
+                request = result.second
+            }
+            this.destinationName = destinationName
+            this.destinationPoint = destination
+            persistRouteAndAnalysis(route, routeId, destinationName, request, analysis)
+            container.snapshotStore.snapshotFile(routeId).let { if (request != null && !it.exists()) runCatching { container.snapshotStore.save(routeId, request!!, container.time.nowMillis()) } }
+
+            activeRoute = route; activeAnalysis = analysis; activeRouteId = routeId
+            tracker = RouteTracker(routeId, route.geometry, route.steps)
+            generation += 1
+            container.copilotEngine.onRoute(analysis, generation)
+            container.gearAdvisor.reset(); container.setGearResult(null)
+            lastAlertHazardId = null; arrivalHandled = false; recalculating = false; manualGearOverride = null
+            previousObservedGear = null; previousObservedRpm = null; lastFix = null; lastFixTimestamp = 0L
+            lastNewsletterServiceUpdate = 0L
+
+            val settings = container.settingsRepository.current()
+            val profile = container.profileEngine.active.value
+            val now = container.time.nowMillis()
+            if (settings.tripRecordingEnabled) {
+                val newTripId = "trip-" + now
+                tripId = newTripId; container.currentTripId = newTripId
+                val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+                tripRecorder = TripRecorder(
+                    tripId = newTripId, vehicleId = container.activeVehicleId, initialProfileId = profile.profileId,
+                    initialProfileType = profile.profileType, initialSettings = profile.configuration.analytics, startedAtMillis = now,
+                    curves = analysis.curves.map { rc -> CurveRef(rc.id, rc.curve.category, rc.curve.direction, rc.entryOffsetMeters, rc.exitOffsetMeters) },
+                    hazardOffsetsMeters = analysis.hazards.mapNotNull { it.startOffsetMeters }, routeId = routeId,
+                    fuelPricePerLiter = settings.fuelPricePerLiter.takeIf { it > 0.0 }, maxRpm = vehicle.maxRpm, trackSampleIntervalMs = 5_000L,
+                )
+                runCatching { db.tripProfileDao().insert(TripProfileSegmentEntity(tripId = newTripId, profileId = profile.profileId, profileType = profile.profileType.name, startedAtMillis = now)) }
+                container.telemetry.resetTripFuel()
+            } else {
+                tripId = null; container.currentTripId = null; tripRecorder = null
+            }
+            announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
+            lastWeatherFetchAttemptAt = now; lastWeatherFetchProgress = 0.0
+            replayRecorder = if (tripRecorder != null && tripId != null) {
+                ReplayRecorder(
+                    tripId = tripId!!, routeId = routeId, vehicleId = container.activeVehicleId, profileId = profile.profileId,
+                    analysis = analysis, minIntervalMs = 1_000L,
+                )
+            } else null
+            if (tripId != null && settings.learningEnabled) {
+                runCatching { container.intelligence.beginLearningTrip(tripId!!, container.activeVehicleId, profile.profileId) }
+            }
+            container.intelligence.resetLive()
+            weatherJob?.cancel()
+            val startPoint = analysis.pointAt(0.0)
+            weatherJob = scope.launch {
+                runCatching { container.intelligence.refreshWeather(settings, startPoint.latitude, startPoint.longitude, false) }
+            }
+
+            val useSimulation = settings.developerMode && settings.simulationEnabled
+            container.simulatorSpeedKmh = settings.simulatedSpeedKmh
+            container.simulatorDropout = settings.developerMode && settings.simulationGpsDropout
+            _ui.update {
+                it.copy(
+                    active = true, analyzing = false, route = route, analysis = analysis, progress = null, routeGeneration = generation,
+                    tripId = tripId, simulation = useSimulation, offlineRouteUsed = offlineRouteUsed, offlineMode = !isNetworkAvailable(),
+                    destination = destination, destinationName = destinationName, notice = initialNotice, error = null,
+                    currentRouteId = routeId, profileName = profile.name, profileType = profile.profileType.name,
+                    snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null,
+                )
+            }
+            NavigationService.start(
+                context, "Road Copilot — $destinationName",
+                "A preparar orientações… ${if (useSimulation) "(simulação)" else ""}".trim(),
+            )
+            // OBD connection: mock in developer mode, real only when auto-connect or mock is configured.
+            if (settings.developerMode && settings.mockObdEnabled) {
+                runCatching { container.connectObd() }
+            } else if (settings.obdAutoConnect && settings.obdAdapterAddress != null) {
+                runCatching { container.connectObd() }
+            }
+            updateCarBridge(null)
+            if (useSimulation) startSimulation(route) else startRealLocation()
+        } catch (e: Exception) {
+            ending = false
+            activeRoute = null; activeAnalysis = null; tracker = null
+            _ui.update { it.copy(active = false, analyzing = false, error = e.message ?: "Falha ao iniciar a navegação.") }
+        }
+    }
+
+    private fun startRealLocation() {
+        simJob?.cancel(); simJob = null
+        locationJob?.cancel()
+        if (!container.locationProvider.hasPermission()) {
+            _ui.update { it.copy(notice = "Permissão de localização em falta: conceda-a para navegar com GPS real ou ative a simulação no modo de programador.") }
+            return
+        }
+        locationJob = scope.launch {
+            runCatching {
+                container.locationProvider.locationUpdates(1_000L, 0f).collect { fix -> onLocationFix(fix, simulated = false) }
+            }.onFailure { e ->
+                _ui.update { it.copy(notice = "Localização indisponível: ${e.message}. Verifique o GPS e as permissões.") }
+            }
+        }
+        gpsLostJob?.cancel()
+        gpsLostJob = scope.launch {
+            while (isActive) {
+                delay(1_000)
+                if (!_ui.value.active || arrivalHandled) continue
+                val now = container.time.nowMillis()
+                val lastTs = lastFixTimestamp
+                if (lastTs > 0 && now - lastTs > 3_000L) onGpsLostTick()
+            }
+        }
+    }
+
+    private fun startSimulation(route: Route) {
+        locationJob?.cancel(); locationJob = null; gpsLostJob?.cancel(); gpsLostJob = null
+        simJob?.cancel()
+        val simulator = RouteSimulator(route.geometry, startOffsetMeters = 0.0, initialSpeedKmh = container.simulatorSpeedKmh)
+        simJob = scope.launch {
+            while (isActive) {
+                delay(1_000)
+                if (!_ui.value.active) break
+                simulator.speedKmh = container.simulatorSpeedKmh.coerceIn(0.0, 200.0)
+                simulator.gpsDropout = container.simulatorDropout
+                val fix = simulator.advance(1.0)
+                if (fix != null) onLocationFix(fix, simulated = true) else onGpsLostTick()
+            }
+        }
+    }
+
+    private fun startGpsLossTickerForSimulationIfNeeded() { /* simulation loop calls onGpsLostTick directly when fixes are absent */ }
+
+    private suspend fun onLocationFix(fix: LocationFix, simulated: Boolean) {
+        if (!_ui.value.active || ending || arrivalHandled) return
+        val currentTracker = tracker ?: return
+        lastFix = fix
+        lastFixTimestamp = fix.timestampMillis
+        container.telemetry.onGpsSpeed(fix.speedMps, fix.timestampMillis)
+        val progress = currentTracker.onFix(fix)
+        processProgress(progress, fix, simulated)
+    }
+
+    private suspend fun onGpsLostTick() {
+        if (!_ui.value.active || ending || arrivalHandled) return
+        val currentTracker = tracker ?: return
+        val now = container.time.nowMillis()
+        val progress = currentTracker.onGpsLost(now)
+        processProgress(progress.copy(gpsLost = true, status = MatchStatus.DEGRADED), lastFix, simulated = _ui.value.simulation)
+    }
+
+    private suspend fun processProgress(progress: RouteProgress, fix: LocationFix?, simulated: Boolean) {
+        val analysis = activeAnalysis ?: return
+        val route = activeRoute ?: return
+        val now = container.time.nowMillis()
+        _ui.update { it.copy(progress = progress) }
+        container.currentProgressMeters = progress.progressMeters
+
+        if (progress.offRoute && tracker?.shouldRecalculate() == true && !recalculating && now - lastRecalcAttemptAt > 8_000L) {
+            lastRecalcAttemptAt = now
+            recalculating = true
+            recalcJob?.cancel()
+            recalcJob = scope.launch { recalculateRoute(progress) }
+        }
+
+        // Feed the announcement scheduler.
+        val telemetry = container.telemetry
+        val speedState = telemetry.speedState.value
+        val speedMps = speedState.activeSpeedKmh?.div(3.6) ?: fix?.speedMps ?: 0.0
+        val newRequests = container.copilotEngine.onVehicleState(
+            com.roadcopilot.copilot.CopilotVehicleState(
+                timestampMillis = now, progressMeters = progress.progressMeters, speedMps = speedMps,
+                speedSourceLabel = speedState.activeSource.name, gpsAccuracyMeters = fix?.accuracyMeters,
+            ),
+        )
+        val recorder = tripRecorder
+        val replayMarkerRecorder = replayRecorder
+        for (request in newRequests) {
+            if (request.stage != AnnouncementStage.COMPLETION && recorder != null) {
+                request.curveId?.let { curveId -> recorder.onCurveAnnouncement(curveId, request.scheduledDistanceMeters ?: 0.0) }
+            }
+            if (replayMarkerRecorder != null) addReplayMarkerForRequest(request, analysis, replayMarkerRecorder)
+        }
+
+        evaluateGearAndTrip(progress, fix, now)
+        evaluateIntelligence(progress, fix, now, simulated)
+
+        // Arrival handling: allow queued final utterances to finish, then end the session.
+        if (progress.arrived && !arrivalHandled) {
+            arrivalHandled = true
+            _ui.update { it.copy(notice = "Chegou ao destino.") }
+            finishingJob?.cancel()
+            finishingJob = scope.launch {
+                val deadline = container.time.nowMillis() + 7_000L
+                while (container.copilotEngine.queue.size() > 0 && container.time.nowMillis() < deadline) delay(150)
+                delay(400)
+                stopNavigationInternal(arrived = true)
+            }
+        }
+        updateCarBridge(progress)
+        updateServiceNotification(progress)
+    }
+
+    private suspend fun onProfileChanged(profile: DrivingProfile) {
+        val now = container.time.nowMillis()
+        if (_ui.value.active && tripRecorder != null) {
+            tripRecorder?.onProfileChanged(profile.profileId, profile.profileType, profile.configuration.analytics, now)
+            runCatching {
+                db.tripProfileDao().closeOpenSegments(container.currentTripId ?: return@runCatching, now)
+                db.tripProfileDao().insert(TripProfileSegmentEntity(tripId = container.currentTripId ?: "", profileId = profile.profileId, profileType = profile.profileType.name, startedAtMillis = now))
+            }
+        }
+        _ui.update { it.copy(profileName = profile.name, profileType = profile.profileType.name, snapshot = container.copilotEngine.snapshot.value) }
+    }
+
+    private fun sampleValue(samples: Map<ParameterId, com.roadcopilot.vehicle.TelemetrySample>, id: ParameterId): Double? {
+        val s = samples[id] ?: return null
+        if (s.status != TelemetryStatus.AVAILABLE || s.estimated) return null
+        return s.value?.takeIf { it.isFinite() }
+    }
+
+    private fun derivedValue(samples: Map<ParameterId, com.roadcopilot.vehicle.TelemetrySample>, id: ParameterId): Double? {
+        val s = samples[id] ?: return null
+        if (s.status != TelemetryStatus.AVAILABLE) return null
+        return s.value?.takeIf { it.isFinite() }
+    }
+
+    private suspend fun evaluateGearAndTrip(progress: RouteProgress, fix: LocationFix?, now: Long) {
+        val samples = container.telemetry.samples.value
+        val speedState = container.telemetry.speedState.value
+        val profile = container.profileEngine.active.value
+        val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+        val analysis = activeAnalysis
+        val rpm = sampleValue(samples, ParameterId.ENGINE_RPM)
+        val speed = speedState.activeSpeedKmh
+        val obdGear = sampleValue(samples, ParameterId.CURRENT_GEAR)?.roundToInt()?.takeIf { it in -1..12 }
+        val gear = manualGearOverride ?: obdGear
+        val gearSource = when {
+            manualGearOverride != null -> GearSource.DRIVER_SELECTED
+            obdGear != null && container.activeGateway.isMock -> GearSource.SIMULATION
+            obdGear != null -> GearSource.OBD_EXTENSION
+            else -> GearSource.UNKNOWN
+        }
+        val load = sampleValue(samples, ParameterId.ENGINE_LOAD)
+        val throttle = sampleValue(samples, ParameterId.THROTTLE_POSITION) ?: sampleValue(samples, ParameterId.ACCELERATOR_PEDAL_D)
+        val rpmSample = samples[ParameterId.ENGINE_RPM]
+        val speedValid = speedState.activeSource != SpeedSource.NONE && speed != null
+        val operating = VehicleOperatingState(
+            rpm = rpm, speedKmh = speed, currentGear = gear, gearSource = gearSource, throttlePercent = throttle,
+            acceleratorPercent = throttle, engineLoadPercent = load, coolantTempC = sampleValue(samples, ParameterId.COOLANT_TEMPERATURE),
+            longitudinalAccelerationMps2 = derivedValue(samples, ParameterId.LONGITUDINAL_ACCELERATION),
+            rpmFromObd = rpmSample != null && rpmSample.status == TelemetryStatus.AVAILABLE,
+            speedSourceValid = speedValid,
+            telemetryFresh = rpm != null && rpmSample?.status == TelemetryStatus.AVAILABLE && speedValid,
+            fuelRateLph = sampleValue(samples, ParameterId.ENGINE_FUEL_RATE),
+            batterySocPercent = sampleValue(samples, ParameterId.BATTERY_STATE_OF_CHARGE),
+            motorPowerKw = sampleValue(samples, ParameterId.MOTOR_POWER),
+            motorSpeedRpm = sampleValue(samples, ParameterId.MOTOR_SPEED),
+            timestampMillis = now,
+        )
+        val gradient = analysis?.elevationProfile?.gradientAt(progress.progressMeters)
+        val nextCurve = analysis?.curves?.firstOrNull { it.entryOffsetMeters >= progress.progressMeters - 2.0 && it.entryOffsetMeters - progress.progressMeters <= 400.0 }?.let { rc ->
+            val segment = analysis.roadSegmentAt(rc.entryOffsetMeters)
+            UpcomingCurveInfo(
+                curveId = rc.id, category = rc.curve.category, direction = rc.curve.direction,
+                distanceToEntryMeters = (rc.entryOffsetMeters - progress.progressMeters).coerceAtLeast(0.0),
+                minRadiusMeters = rc.curve.minRadiusMeters, surfacePaved = segment?.attributes?.isPaved,
+                insideCurve = progress.progressMeters >= rc.entryOffsetMeters && progress.progressMeters <= rc.exitOffsetMeters,
+                confidence = rc.curve.confidence,
+            )
+        }
+        val steepDescentAhead = analysis?.hazards?.any { h ->
+            (h.type == HazardType.STEEP_DESCENT || h.type == HazardType.DESCENT_BEFORE_SHARP_CURVE) &&
+                (h.endOffsetMeters ?: h.startOffsetMeters ?: 0.0) >= progress.progressMeters &&
+                ((h.startOffsetMeters ?: 0.0) - progress.progressMeters) <= 350.0
+        } ?: false
+        val road = RoadContext(gradientPercent = gradient, upcomingCurve = nextCurve, upcomingSteepDescent = steepDescentAhead)
+        val gearResult = container.gearAdvisor.evaluate(operating, road, vehicle, profile)
+        container.setGearResult(gearResult)
+        val recommendation = gearResult.recommendation
+        if (gearResult.newRecommendation && recommendation != null) {
+            var spoken = false
+            if (gearResult.shouldSpeak) {
+                val req = container.copilotEngine.announceGearAdvice(gearResult.voiceTextPt, gearResult.voiceTextEn, now, gearResult.voiceKey ?: recommendation.recommendationId)
+                if (req != null) {
+                    spoken = true
+                    tripRecorder?.onGearRecommendation()
+                }
+            }
+            container.persistGearRecommendation(recommendation, tripId, voiceDelivered = spoken)
+        }
+        // Actual gear changes (observable gear signal or driver-selected gear) for the gear history.
+        val observedGear = gear?.takeIf { it in 1..12 }
+        val previous = previousObservedGear
+        if (observedGear != null) {
+            if (previous != null && previous != observedGear) {
+                val matchingRecommendation = recommendation?.takeIf { it.suggestedGear == observedGear }?.recommendationId
+                container.persistGearShiftEvent(
+                    GearShiftEventEntity(
+                        timestampMillis = now, tripId = tripId, previousGear = previous, newGear = observedGear,
+                        previousRpm = previousObservedRpm, newRpm = rpm, vehicleSpeedKmh = speed, profileId = profile.profileId,
+                        recommendationId = matchingRecommendation,
+                    ),
+                )
+            }
+            previousObservedGear = observedGear
+            previousObservedRpm = rpm
+        }
+
+        // Trip recording.
+        val recorder = tripRecorder ?: return
+        val roadElevation = analysis?.elevationProfile?.elevationAt(progress.progressMeters)
+        val tick = TripTick(
+            timestampMillis = now, latitude = fix?.latitude, longitude = fix?.longitude,
+            speedKmh = speed, speedValid = speedValid,
+            longitudinalAccelMps2 = derivedValue(samples, ParameterId.LONGITUDINAL_ACCELERATION),
+            lateralAccelMps2 = derivedValue(samples, ParameterId.LATERAL_ACCELERATION),
+            rpm = rpm, engineLoadPercent = load, fuelRateLph = sampleValue(samples, ParameterId.ENGINE_FUEL_RATE),
+            fuelLevelPercent = sampleValue(samples, ParameterId.FUEL_LEVEL), coolantTempC = sampleValue(samples, ParameterId.COOLANT_TEMPERATURE),
+            speedLimitKmh = analysis?.speedLimitAt(progress.progressMeters), roadElevationMeters = roadElevation,
+            currentGear = observedGear, profileId = profile.profileId,
+        )
+        runCatching { recorder.onTick(tick, progressMeters = if (progress.gpsLost) null else progress.progressMeters) }
+    }
+
+    // ------------------------------------------------------------------ advanced intelligence (per-tick)
+
+    private fun addReplayMarkerForRequest(request: SpeechRequest, analysis: RouteAnalysis, recorder: ReplayRecorder) {
+        val category = request.category
+        val offset: Double = (when (category) {
+            AnnouncementCategory.CURVE -> request.curveId?.let { id -> analysis.curves.firstOrNull { it.id == id }?.entryOffsetMeters }
+            AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> {
+                val h = request.hazardId?.let { hid -> analysis.hazards.firstOrNull { it.id == hid } }
+                h?.startOffsetMeters
+            }
+            AnnouncementCategory.NAVIGATION -> request.targetId?.toIntOrNull()?.let { idx -> analysis.maneuvers.firstOrNull { it.stepIndex == idx }?.startOffsetMeters }
+            else -> null
+        }) ?: return
+        val severity = when (request.priority) {
+            com.roadcopilot.copilot.AnnouncementPriority.CRITICAL_VEHICLE_SAFETY, com.roadcopilot.copilot.AnnouncementPriority.IMMEDIATE_ROAD_HAZARD -> "HIGH"
+            com.roadcopilot.copilot.AnnouncementPriority.UPCOMING_SHARP_CURVE -> "MEDIUM"
+            else -> "INFO"
+        }
+        recorder.addRouteMarker(
+            request.createdAtMillis, category.name, request.text.take(120), request.text.take(120), severity, offset,
+            mapOf("stage" to request.stage.name, "targetId" to (request.targetId ?: "")),
+        )
+    }
+
+    /**
+     * Per-tick integration of the predictive road, environmental, confidence, context, memory,
+     * learning, calibration, diagnostic and replay systems. All optional voice messages are advisory
+     * and go through [CopilotEngine.enqueueExternal], so curve/legal/safety announcements are never
+     * removed or weakened.
+     */
+    private suspend fun evaluateIntelligence(progress: RouteProgress, fix: LocationFix?, now: Long, simulated: Boolean) {
+        val analysis = activeAnalysis ?: return
+        val profile = container.profileEngine.active.value
+        val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+        val manager = container.intelligence
+        val settings = container.currentSettings
+        val samples = container.telemetry.samples.value
+        val speedState = container.telemetry.speedState.value
+        val speed = speedState.activeSpeedKmh ?: fix?.speedMps?.times(3.6)
+        val rpm = sampleValue(samples, ParameterId.ENGINE_RPM)
+        val obdGear = sampleValue(samples, ParameterId.CURRENT_GEAR)?.roundToInt()?.takeIf { it in -1..12 }
+        val gear = manualGearOverride ?: obdGear
+        val load = sampleValue(samples, ParameterId.ENGINE_LOAD)
+        val throttle = sampleValue(samples, ParameterId.THROTTLE_POSITION) ?: sampleValue(samples, ParameterId.ACCELERATOR_PEDAL_D)
+        val fuelRate = sampleValue(samples, ParameterId.ENGINE_FUEL_RATE)
+        val aLong = derivedValue(samples, ParameterId.LONGITUDINAL_ACCELERATION)
+        val aLat = derivedValue(samples, ParameterId.LATERAL_ACCELERATION)
+        val progressM = progress.progressMeters
+        val speedValue = speed ?: 0.0
+        val telemetryFresh = speed != null || rpm != null || load != null
+
+        // Telemetry learning, calibration and predictive diagnostics.
+        val diagValues = HashMap<ParameterId, Double>()
+        for (param in DIAGNOSTIC_PARAMETERS) sampleValue(samples, param)?.let { diagValues[param] = it }
+        manager.onTelemetryTick(container.activeVehicleId, vehicle, now, rpm, speed, gear, load, fuelRate, diagValues)
+
+        val activeTrip = tripId
+        if (activeTrip != null && settings.learningEnabled && manager.driverLearning.hasActiveTrip(activeTrip)) {
+            manager.observeLearningTick(
+                activeTrip,
+                DriverTick(
+                    timestampMillis = now, speedKmh = speedValue, rpm = rpm, gear = gear?.takeIf { it in 0..12 },
+                    engineLoadPercent = load, throttlePercent = throttle, longitudinalAccelMps2 = aLong, lateralAccelMps2 = aLat,
+                    fuelRateLph = fuelRate, gradientPercent = analysis.elevationProfile?.gradientAt(progressM),
+                    roadClass = analysis.roadSegmentAt(progressM)?.roadClass, speedLimitKmh = analysis.speedLimitAt(progressM),
+                ),
+                profile,
+            )
+        }
+
+        // 3D replay frame.
+        replayRecorder?.let { recorder ->
+            val point = fix?.point ?: analysis.pointAt(progressM)
+            recorder.record(
+                ReplayFrameInput(
+                    timestampMillis = now, latitude = point.latitude, longitude = point.longitude,
+                    altitudeMeters = fix?.altitudeMeters, speedKmh = speed,
+                    headingDegrees = fix?.bearingDegrees ?: analysis.headingAt(progressM), rpm = rpm,
+                    gear = gear?.takeIf { it in 0..12 }, throttlePercent = throttle, engineLoadPercent = load,
+                    lateralAccelMps2 = aLat, longitudinalAccelMps2 = aLong, fuelRateLph = fuelRate,
+                    routeProgressMeters = if (progress.gpsLost) null else progressM,
+                    roadName = analysis.roadSegmentAt(progressM)?.name,
+                ),
+            )
+        }
+
+        // Scheduled weather refresh (cached/stale handling is inside the repository).
+        val weather = manager.latestWeatherBundle
+        val cacheWindowMs = settings.weatherCacheMinutes.coerceIn(5, 720) * 60_000L
+        val weatherOld = weather == null || now - weather.fetchedAtMillis > maxOf(cacheWindowMs, 10 * 60_000L)
+        if (lastWeatherFetchProgress < 0 || kotlin.math.abs(progressM - lastWeatherFetchProgress) > 15_000.0 ||
+            (weatherOld && settings.weatherEnabled && now - lastWeatherFetchAttemptAt > 10 * 60_000L)
+        ) {
+            if (now - lastWeatherFetchAttemptAt > 60_000L && weatherJob?.isActive != true) {
+                lastWeatherFetchAttemptAt = now
+                lastWeatherFetchProgress = progressM
+                val point = analysis.pointAt(progressM)
+                weatherJob = scope.launch { runCatching { manager.refreshWeather(settings, point.latitude, point.longitude, false) } }
+            }
+        }
+        val effectiveWeather = if (settings.weatherEnabled) weather else null
+
+        // Unified confidence.
+        val learnedData = manager.driverLearning.statsFor(container.activeVehicleId, profile.profileId)
+        val calibrationSamples = manager.vehicleLearning.snapshot(container.activeVehicleId).sampleCount.toInt()
+        val geometryConfidence = ((if (analysis.dataQuality.corridorAvailable) 0.9 else 0.55) + 0.1 * analysis.dataQuality.matchedWayFraction.coerceIn(0.0, 1.0)).coerceAtMost(1.0)
+        val confidence = ConfidenceEngine.assess(
+            ConfidenceInputs(
+                geometryConfidence = geometryConfidence, gpsAccuracyMeters = fix?.accuracyMeters, gpsLost = progress.gpsLost,
+                matchStatus = progress.status.name, telemetryFresh = telemetryFresh, telemetrySimulated = simulated || container.activeGateway.isMock,
+                weatherAgeSeconds = effectiveWeather?.let { ((now - it.fetchedAtMillis) / 1000.0).coerceAtLeast(0.0) },
+                weatherAvailable = effectiveWeather != null,
+                learnedSamples = learnedData.sampleCount.toInt().coerceAtMost(Int.MAX_VALUE),
+                calibrationSamples = calibrationSamples, corridorAvailable = analysis.dataQuality.corridorAvailable,
+                elevationAvailable = analysis.dataQuality.elevationAvailable,
+            ),
+        )
+        val advice = manager.driverAdvice(container.activeVehicleId, profile.profileId, profile, vehicle)
+        val road = manager.roadEngine.analyze(
+            analysis, progressM, speedValue, profile, vehicle, rpm, gear, load, throttle, confidence, now, advice.lookAheadLeadFactor,
+        )
+        val environmental = manager.environmentalEngine.assess(analysis, progressM, road.recommendedHorizonMeters, speedValue, effectiveWeather, now, profile)
+        val conditions = WeatherRepository.conditionsFromWeather(effectiveWeather, now)
+        val memory = manager.roadMemory.suggestionsFor(analysis, progressM, road.recommendedHorizonMeters, conditions, now, max = 3)
+        val risks = manager.currentRisks.value
+        val context = manager.contextEngine.evaluate(
+            ContextInputs(
+                progressMeters = progressM, speedKmh = speedValue, scenario = road.primary, environmental = environmental,
+                vehicleRisks = risks, confidence = confidence, profile = profile, hourOfDay = manager.currentHourOfDay(),
+                learnedSamples = learnedData.sampleCount.toInt(), nowMillis = now,
+            ),
+        )
+        manager.updateLive { state ->
+            state.copy(
+                active = true, progressMeters = progressM, speedKmh = speed, confidence = confidence, lookAhead = road,
+                environmental = environmental, context = context, memorySuggestions = memory, driverAdvice = advice,
+                weatherBundle = effectiveWeather, weatherFreshness = environmental.weatherStatus, vehicleRisks = risks, updatedAtMillis = now,
+            )
+        }
+
+        // Advisory sequencing message once per scenario (individual curves remain announced by CopilotEngine).
+        if (confidence.advisorySafeToPresent) {
+            val primary = road.primary
+            val firstId = primary.curveIds.firstOrNull()
+            if (primary.curveCount >= 2 && firstId != null) {
+                val firstDistance = primary.firstCurveDistanceMeters
+                val contextLeadFactor = if (context.voiceGuidanceBudget == "ELEVATED") 1.25 else 1.0
+                val lead = maxOf(220.0, speedValue / 3.6 * 9.0) * contextLeadFactor
+                if (firstDistance != null && firstDistance <= lead) {
+                    val key = "road:${generation}:${primary.scenarioType}:$firstId"
+                    if (announcedIntelligenceKeys.add(key)) {
+                        val textPt = road.voiceSummaryPt.ifBlank { primary.recommendations.firstOrNull()?.textPt ?: "" }
+                        val textEn = road.voiceSummaryEn.ifBlank { primary.recommendations.firstOrNull()?.textEn ?: textPt }
+                        val firstCurve = analysis.curves.firstOrNull { it.id == firstId }
+                        container.copilotEngine.enqueueExternal(
+                            AnnouncementCategory.CURVE,
+                            if (primary.maxCategory == CurveCategory.SHARP || primary.maxCategory == CurveCategory.VERY_SHARP) AnnouncementPriority.UPCOMING_SHARP_CURVE else AnnouncementPriority.MODERATE_CURVE,
+                            textPt, textEn, "intel:$key", now, targetOffsetMeters = firstCurve?.entryOffsetMeters, stage = AnnouncementStage.SEQUENCE_SUMMARY,
+                        )
+                        replayRecorder?.let { rec ->
+                            firstCurve?.let { fc -> rec.addRouteMarker(now, "INTELLIGENCE", textPt.take(120), textEn.take(120), "INFO", fc.entryOffsetMeters) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Environmental hazard announcements: severity/confidence/relevance aware, non-repetitive.
+        var announcedHazardThisTick = false
+        val hazardPolicy = profile.configuration.hazardAnnouncement
+        if (com.roadcopilot.hazard.HazardCategory.ENVIRONMENTAL in hazardPolicy.enabledCategories) {
+            val contextLeadFactor = if (context.voiceGuidanceBudget == "ELEVATED") 1.25 else 1.0
+            val leadBase = maxOf(180.0, speedValue / 3.6 * 10.0) * hazardPolicy.distanceFactor.coerceIn(0.9, 1.6) * contextLeadFactor
+            val candidates = environmental.hazards.filter { h ->
+                val distance = h.startOffsetMeters - progressM
+                val minConfidence = when (h.severity) { "HIGH" -> 0.5; "MEDIUM" -> 0.55; else -> 0.66 }
+                distance <= leadBase && h.endOffsetMeters >= progressM - 5.0 && h.confidence >= minConfidence &&
+                    (profile.profileType != com.roadcopilot.profile.ProfileType.SMOOTH || h.severity != "LOW")
+            }.sortedWith(
+                compareByDescending<com.roadcopilot.intelligence.EnvironmentalHazard> { when (it.severity) { "HIGH" -> 2; "MEDIUM" -> 1; else -> 0 } }
+                    .thenBy { it.confidence },
+            )
+            for (h in candidates) {
+                val recent = lastEnvAnnounceAtByType[h.type]
+                if (recent != null && now - recent < 10 * 60_000L) continue
+                val bucket = (h.startOffsetMeters / 250.0).roundToInt()
+                val key = "env:${generation}:${h.type}:$bucket"
+                if (!announcedEnvironmentalKeys.add(key)) continue
+                lastEnvAnnounceAtByType[h.type] = now
+                val priority = if (h.severity == "HIGH") AnnouncementPriority.IMMEDIATE_ROAD_HAZARD else AnnouncementPriority.MODERATE_CURVE
+                container.copilotEngine.enqueueExternal(
+                    AnnouncementCategory.HAZARD, priority, h.messagePt, h.messageEn, "intel:$key", now,
+                    targetOffsetMeters = h.startOffsetMeters, stage = AnnouncementStage.HAZARD,
+                )
+                replayRecorder?.let { rec ->
+                    rec.addRouteMarker(
+                        now, "ENVIRONMENTAL", "${h.titlePt}: ${h.messagePt.take(100)}", "${h.titleEn}: ${h.messageEn.take(100)}",
+                        if (h.severity == "HIGH") "HIGH" else "MEDIUM", h.startOffsetMeters,
+                        mapOf("type" to h.type.name, "status" to h.status.name, "confidence" to String.format(Locale.US, "%.2f", h.confidence)),
+                    )
+                }
+                announcedHazardThisTick = true
+                break
+            }
+        }
+
+        // Local road-memory suggestion (one at a time, low priority, labelled as local memory).
+        val memoryBudgetAllows = context.voiceGuidanceBudget != "LOW" || memory.any { it.confidence >= 0.65 }
+        if (!announcedHazardThisTick && confidence.overall >= 0.4 && memoryBudgetAllows) {
+            val suggestion = memory.firstOrNull { s -> s.confidence >= 0.45 && "memory:${generation}:${s.entryId}" !in announcedIntelligenceKeys }
+            if (suggestion != null) {
+                announcedIntelligenceKeys.add("memory:${generation}:${suggestion.entryId}")
+                container.copilotEngine.enqueueExternal(
+                    AnnouncementCategory.HAZARD, AnnouncementPriority.INFO_VEHICLE_UPDATE, suggestion.textPt, suggestion.textEn,
+                    "intel:memory:${generation}:${suggestion.entryId}", now,
+                    targetOffsetMeters = progressM + suggestion.distanceAheadMeters, stage = AnnouncementStage.INFO,
+                )
+            }
+        }
+    }
+
+    private suspend fun recalculateRoute(previous: RouteProgress) {
+        try {
+            if (!_ui.value.active || ending) return
+            val settings = container.settingsRepository.current()
+            val origin = lastFix?.point ?: Polyline.pointAt(activeRoute?.geometry ?: return, previous.progressMeters)
+            val dest = destinationPoint ?: return
+            val (response, offlineUsed, notice) = calculateRoutes(origin, dest, settings)
+            val route = response.primary
+            val newRouteId = "route-" + container.time.nowMillis()
+            destinationPoint = dest
+            val (analysis, request) = analyzeRoute(route, newRouteId)
+            persistRouteAndAnalysis(route, newRouteId, destinationName ?: "Destino", request, analysis)
+            activeRoute = route; activeAnalysis = analysis; activeRouteId = newRouteId
+            tracker = RouteTracker(newRouteId, route.geometry, route.steps)
+            generation += 1
+            val cancelled = container.copilotEngine.onRoute(analysis, generation)
+            container.gearAdvisor.reset()
+            arrivalHandled = false
+            previousObservedGear = null
+            announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
+            _ui.update {
+                it.copy(
+                    route = route, analysis = analysis, routeGeneration = generation, currentRouteId = newRouteId,
+                    plannedRoutes = listOf(route), notice = notice ?: "Rota recalculada.",
+                    offlineRouteUsed = offlineUsed, routeRanking = null,
+                )
+            }
+        } catch (e: Exception) {
+            _ui.update { it.copy(notice = "Não foi possível recalcular a rota: ${e.message ?: "erro de rede"}") }
+        } finally {
+            recalculating = false
+        }
+    }
+
+    fun stopNavigation() {
+        if (!_ui.value.active && !ending) return
+        scope.launch { stopNavigationInternal(arrived = false) }
+    }
+
+    private suspend fun stopNavigationInternal(arrived: Boolean) {
+        if (ending && !_ui.value.active) return
+        ending = true
+        finishingJob?.cancel(); finishingJob = null
+        simJob?.cancel(); simJob = null
+        locationJob?.cancel(); locationJob = null
+        gpsLostJob?.cancel(); gpsLostJob = null
+        recalcJob?.cancel(); recalcJob = null
+        recalculating = false
+        weatherJob?.cancel(); weatherJob = null
+        val recorder = tripRecorder
+        val currentTrip = tripId
+        val analysisForFinish = activeAnalysis
+        val finishNow = container.time.nowMillis()
+        var finishedReport: TripReport? = null
+        if (recorder != null) {
+            val report = runCatching { recorder.finish(finishNow) }.getOrNull()
+            if (report != null) {
+                finishedReport = report
+                container.persistTripReport(report, notes = if (arrived) "Chegada ao destino" else "Navegação terminada pelo utilizador")
+                runCatching { db.tripProfileDao().closeOpenSegments(currentTrip ?: report.tripId, report.endedAtMillis) }
+            }
+        }
+        val report = finishedReport
+        val finishedTripId = currentTrip ?: report?.tripId
+        runCatching {
+            if (report != null && finishedTripId != null) {
+                val replayRec = replayRecorder
+                if (replayRec != null) {
+                    for (e in report.events) {
+                        val lat = e.latitude; val lon = e.longitude
+                        if (lat != null && lon != null) replayRec.addMarker(e.timestampMillis, "EVENT", e.type.name.lowercase(), e.type.name.lowercase(), e.severity.name, lat, lon)
+                    }
+                    val replay = runCatching { replayRec.build(report.endedAtMillis, report.distanceMeters) }.getOrNull()
+                    if (replay != null && replay.frames.isNotEmpty()) container.intelligence.persistReplay(replay)
+                }
+                container.intelligence.finishLearningTrip(finishedTripId, report, analysisForFinish, finishNow)
+                val excluded = runCatching { db.tripDao().getTrip(finishedTripId)?.excludedFromLearning }.getOrNull() ?: false
+                if (analysisForFinish != null) {
+                    val conditions = container.intelligence.weatherConditions +
+                        WeatherRepository.conditionsFromWeather(container.intelligence.latestWeatherBundle, finishNow)
+                    container.intelligence.recordTripMemory(analysisForFinish, conditions, finishNow, excluded)
+                }
+            } else if (currentTrip != null) {
+                container.intelligence.discardLearningTrip(currentTrip)
+            }
+            val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+            container.intelligence.flushCalibration(container.activeVehicleId)
+            container.intelligence.refreshPredictiveRisks(container.activeVehicleId, vehicle, finishNow)
+        }
+        replayRecorder = null
+        announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
+        container.intelligence.resetLive()
+        tripRecorder = null; tripId = null; container.currentTripId = null
+        if (!arrived) {
+            container.copilotEngine.queue.clear()
+            container.speechSynthesizer.stop()
+        }
+        container.copilotEngine.reset()
+        container.gearAdvisor.reset(); container.setGearResult(null)
+        tracker = null; activeRoute = null; activeAnalysis = null; activeRouteId = null
+        destinationName = null; destinationPoint = null
+        container.currentProgressMeters = 0.0
+        NavigationService.stop(context)
+        CarNavigationBridge.update(CarNavigationState(active = false))
+        _ui.value = NavigationUiState(profileName = container.profileEngine.active.value.name, profileType = container.profileEngine.active.value.profileType.name)
+        ending = false
+    }
+
+    // ------------------------------------------------------------------ voice / gear / android auto helpers
+
+    private fun onSpoken(request: SpeechRequest) {
+        if (request.category == com.roadcopilot.copilot.AnnouncementCategory.CURVE && request.targetType == com.roadcopilot.copilot.SpeechTargetType.CURVE) {
+            // The announcement was delivered (or logged as suppressed/failed); nothing else to mutate here.
+        }
+    }
+
+    fun setManualGear(gear: Int?) {
+        manualGearOverride = gear?.takeIf { it in 1..12 }
+        // Treat a driver-selected gear as a fresh observation baseline to avoid a spurious shift event.
+        previousObservedGear = manualGearOverride
+    }
+
+    fun manualGearOverride(): Int? = manualGearOverride
+
+    /** Best current position for local memory notes/weather refresh (GPS fix, route progress, or active route start). */
+    fun currentPoint(): GeoPoint? =
+        lastFix?.point ?: activeAnalysis?.let { analysis -> runCatching { analysis.pointAt(_ui.value.progress?.progressMeters ?: 0.0) }.getOrNull() }
+            ?: activeRoute?.geometry?.firstOrNull()
+            ?: runCatching { container.locationProvider.lastKnownFix()?.point }.getOrNull()
+
+    fun updateSimulatedSpeed(kmh: Double) {
+        val clamped = kmh.coerceIn(0.0, 200.0)
+        container.simulatorSpeedKmh = clamped
+        scope.launch { runCatching { container.settingsRepository.update { it.copy(simulatedSpeedKmh = clamped) } } }
+    }
+
+    suspend fun updateSimulationOptions(enabled: Boolean, dropout: Boolean) {
+        container.settingsRepository.update { it.copy(simulationEnabled = enabled, simulationGpsDropout = dropout) }
+        container.simulatorDropout = dropout
+    }
+
+    private fun updateCarBridge(progress: RouteProgress?) {
+        val route = activeRoute
+        val analysis = activeAnalysis
+        if (route == null || analysis == null || progress == null) {
+            CarNavigationBridge.update(CarNavigationState(active = false))
+            return
+        }
+        val state = _ui.value
+        val snapshot = state.snapshot
+        val telemetry = container.telemetry
+        val speedState = telemetry.speedState.value
+        val now = container.time.nowMillis()
+        val total = route.distanceMeters.coerceAtLeast(1.0)
+        val remaining = progress.distanceRemainingMeters
+        val remainingTime = route.durationSeconds * (remaining / total).coerceIn(0.0, 1.0)
+        val simplified = Polyline.simplifyToMaxPoints(route.geometry, 160)
+        val curveUi = snapshot.nextCurve
+        val hazardUi = snapshot.nextHazard
+        val nextCurveOffset = curveUi?.let { c -> analysis.curves.firstOrNull { it.id == c.curveId }?.entryOffsetMeters }
+        val nextHazardOffset = hazardUi?.let { h -> analysis.hazards.firstOrNull { it.id == h.hazardId }?.startOffsetMeters }
+        val curveText = curveUi?.let { c ->
+            val word = com.roadcopilot.design.curveCategoryLabel(c.category, true).lowercase(Locale.ROOT)
+            val dir = if (c.direction == com.roadcopilot.curve.CurveDirection.RIGHT) "direita" else "esquerda"
+            val dist = if (c.insideCurve) "agora" else "${c.distanceToEntryMeters.roundToInt()} m"
+            "Curva $word à $dir em $dist"
+        }
+        val hazardText = hazardUi?.let { h ->
+            val phrase = hazardPhrasePt(h.type, h.explicitlyMapped)
+            "${phrase.replaceFirstChar { it.uppercase() }} a ${h.distanceMeters.roundToInt()} m"
+        }
+        // In-context alert for newly approaching high-severity hazards.
+        var alertId = state.snapshot.routeGeneration
+        var alertTitle: String? = null
+        var alertText: String? = null
+        if (hazardUi != null && hazardUi.distanceMeters <= 450.0 && (hazardUi.severity == "HIGH" || hazardUi.severity == "CRITICAL") && hazardUi.hazardId != lastAlertHazardId) {
+            lastAlertHazardId = hazardUi.hazardId
+            alertId = hazardUi.hazardId.hashCode().toLong()
+            alertTitle = "Perigo na estrada"
+            alertText = hazardText
+        } else {
+            alertId = state.snapshot.routeGeneration * 1_000L + 1
+        }
+        CarNavigationBridge.update(
+            CarNavigationState(
+                active = state.active, destinationName = state.destinationName, instruction = progress.nextManeuver?.instruction ?: "Siga em frente",
+                distanceToManeuverMeters = progress.distanceToNextManeuverMeters, remainingDistanceMeters = remaining,
+                remainingDurationSeconds = remainingTime, etaMillis = now + (remainingTime * 1000).toLong(),
+                speedKmh = speedState.activeSpeedKmh, speedLimitKmh = analysis.speedLimitAt(progress.progressMeters),
+                speedSourceLabel = when (speedState.activeSource) { SpeedSource.OBD -> "OBD"; SpeedSource.GPS -> "GPS"; else -> "sem velocidade" },
+                nextCurveText = curveText, nextCurveFraction = nextCurveOffset?.let { (it / total).toFloat().coerceIn(0f, 1f) },
+                nextHazardText = hazardText, nextHazardFraction = nextHazardOffset?.let { (it / total).toFloat().coerceIn(0f, 1f) },
+                routeGeometry = simplified.map { CarGeoPoint(it.latitude, it.longitude) }, routeDistanceMeters = total,
+                progressMeters = progress.progressMeters, currentRoadName = progress.currentRoadName,
+                profileName = state.profileName, alertId = alertId, alertTitle = alertTitle, alertText = alertText,
+            ),
+        )
+    }
+
+    private fun hazardPhrasePt(type: HazardType, explicit: Boolean): String = when (type) {
+        HazardType.NARROW_BRIDGE -> "ponte estreita"
+        HazardType.NARROW_ROAD -> "estrada estreita"
+        HazardType.RAILWAY_CROSSING -> "passagem de nível"
+        HazardType.STEEP_DESCENT -> "descida acentuada"
+        HazardType.STEEP_CLIMB -> "subida acentuada"
+        HazardType.HAIRPIN -> "curva em gancho"
+        HazardType.SHARP_BEND -> "curva apertada"
+        HazardType.DESCENT_BEFORE_SHARP_CURVE -> "descida antes de curva apertada"
+        HazardType.ANIMAL_CROSSING -> if (explicit) "zona com passagem de animais" else "possível passagem de animais"
+        HazardType.FALLING_ROCKS -> "zona com risco de queda de pedras"
+        HazardType.LANDSLIDE -> "zona com risco de deslizamento"
+        HazardType.TUNNEL -> "túnel"
+        HazardType.FORD -> "vau"
+        HazardType.ROADWORKS -> "zona de obras"
+        HazardType.GRAVEL_ROAD -> "piso de gravilha"
+        HazardType.UNPAVED_ROAD -> "piso não pavimentado"
+        HazardType.POOR_SURFACE -> "piso em mau estado"
+        HazardType.SPEED_BUMP -> "lombada"
+        HazardType.PEDESTRIAN_CROSSING -> "passagem de peões"
+        HazardType.ROUNDABOUT -> "rotunda"
+        HazardType.JUNCTION -> "cruzamento"
+        HazardType.CONSECUTIVE_BENDS -> "curvas consecutivas"
+        HazardType.MOUNTAIN_ROAD -> "estrada de montanha"
+        HazardType.WINDING_ROAD -> "troço sinuoso"
+        HazardType.CLIFF -> "zona de falésia"
+        HazardType.FLOOD_PRONE_CROSSING -> "passagem sujeita a inundação"
+        HazardType.SINGLE_LANE_ROAD -> "estrada de faixa única"
+        HazardType.MUD_ROAD -> "piso de lama"
+        HazardType.SAND_ROAD -> "piso de areia"
+        HazardType.COBBLESTONE_ROAD -> "piso de calçada"
+        HazardType.DANGEROUS_SECTION -> "troço perigoso"
+        else -> "perigo na via"
+    }
+
+    private fun updateServiceNotification(progress: RouteProgress) {
+        val now = container.time.nowMillis()
+        if (now - lastNewsletterServiceUpdate < 2_000L) return
+        lastNewsletterServiceUpdate = now
+        val text = progress.nextManeuver?.let { m ->
+            val dist = progress.distanceToNextManeuverMeters?.let { d -> if (d >= 1000) String.format(Locale.US, "%.1f km", d / 1000) else "${d.roundToInt()} m" } ?: ""
+            "Em $dist: ${m.instruction}"
+        } ?: "A navegar para ${destinationName ?: "destino"}"
+        NavigationService.update(context, "Road Copilot — ${destinationName ?: "Navegação"}", text)
+    }
+}
