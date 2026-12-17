@@ -107,9 +107,10 @@ by the user before installation.
   actual feature geometry + roads, including local/unclassified/service/track classes when present),
   without Overpass/OpenFreeMap per-download limits. Several countries can be installed simultaneously;
   offline routing and the local basemap automatically select the pack covering the current
-  position/route. Portugal's standard pack is served from the latest release; other standard
-  (`pack-<slug>.zip`) and rally (`rally-<slug>.zip`) packs are published to the `maps-europe` release
-  by the configurable-base-URL workflow. Street-level OSM tags remain available through regions and
+  position/route. Portugal's standard pack is served from the latest release; standard
+  (`pack-<slug>.zip`) and rally (`rally-<slug>.zip`) packs for Andorra, Monaco, Liechtenstein, Malta,
+  Luxembourg, Faroe Islands, Isle of Man and Guernsey–Jersey are published to the `maps-europe`
+  release, and the same workflow builds other European countries on demand. Street-level OSM tags remain available through regions and
   route corridors.
 - **Rally mode**: user setting (Settings → Navegação e encaminhamento, with a persistent badge and
   safety disclaimer on the Navigation screen) that makes the offline car A* routers in
