@@ -21,6 +21,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Real OBD adapter / vehicle | **Not performed** (no hardware). |
 | Android Auto head unit / Desktop Head Unit | **Not performed** (no hardware/DHU). |
 | Live network providers | **Not exercised live**; parsers tested with fixtures and fake HTTP client. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 current release (debug APK, unsigned release APK, SHA256SUMS.txt). |
 
 ## Phases
 

@@ -44,6 +44,8 @@ the `gh-pages` branch:
 
 - Website: <https://hdlopesrocha.github.io/driver-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/driver-copilot/releases>
+- Latest debug APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-debug.apk>
+- Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-release-unsigned.apk>
 
 ```bash
 cd site
