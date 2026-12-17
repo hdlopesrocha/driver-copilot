@@ -1,6 +1,8 @@
 package com.roadcopilot.network
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
@@ -69,18 +71,20 @@ class OkHttpJsonClient(
     private val userAgent: String = NetworkEndpoints.USER_AGENT,
 ) : JsonHttpClient {
     override suspend fun execute(method: String, url: String, body: String?, headers: Map<String, String>): Result<HttpResult> =
-        runCatching {
-            val builder = Request.Builder().url(url).header("User-Agent", userAgent).header("Accept", "application/json")
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            when (method.uppercase()) {
-                "GET" -> builder.get()
-                "POST" -> builder.post((body ?: "").toRequestBody("application/json; charset=utf-8".toMediaType()))
-                else -> error("Unsupported HTTP method $method")
-            }
-            client.newCall(builder.build()).execute().use { response ->
-                val text = response.body?.string() ?: ""
-                val map = response.headers.names().associateWith { response.header(it) ?: "" }
-                HttpResult(response.code, text, map)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val builder = Request.Builder().url(url).header("User-Agent", userAgent).header("Accept", "application/json")
+                headers.forEach { (k, v) -> builder.header(k, v) }
+                when (method.uppercase()) {
+                    "GET" -> builder.get()
+                    "POST" -> builder.post((body ?: "").toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    else -> error("Unsupported HTTP method $method")
+                }
+                client.newCall(builder.build()).execute().use { response ->
+                    val text = response.body?.string() ?: ""
+                    val map = response.headers.names().associateWith { response.header(it) ?: "" }
+                    HttpResult(response.code, text, map)
+                }
             }
         }
 
