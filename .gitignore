@@ -10,3 +10,4 @@ site/dist/
 site/public/docs/
 *.apk
 .DS_Store
+tools/.cache/
