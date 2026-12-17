@@ -1,8 +1,14 @@
 package com.roadcopilot.app.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,6 +32,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +67,7 @@ import com.roadcopilot.offlinemaps.NationalPackManifest
 import com.roadcopilot.vehicle.ParameterId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
@@ -185,6 +194,106 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 
     var query by rememberSaveable { mutableStateOf("") }
+    var routeTab by rememberSaveable { mutableStateOf("ROTA") }
+    var searchExpanded by rememberSaveable { mutableStateOf(true) }
+    var is3D by rememberSaveable { mutableStateOf(false) }
+    var compassOrientation by rememberSaveable { mutableStateOf(false) }
+    var followMovement by rememberSaveable { mutableStateOf(true) }
+    var compassHeading by remember { mutableStateOf<Float?>(null) }
+
+    val hasRouteForMap = navUi.active || navUi.route != null || navUi.plannedRoutes.isNotEmpty()
+    val selectedRouteForMap = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
+    val movementBearing = remember(navUi.vehicleBearingDegrees, navUi.progress?.progressMeters, selectedRouteForMap) {
+        navUi.vehicleBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+            ?: runCatching {
+                if (selectedRouteForMap != null && selectedRouteForMap.geometry.size >= 2) {
+                    Polyline.headingAt(selectedRouteForMap.geometry, navUi.progress?.progressMeters ?: 0.0).toFloat()
+                } else null
+            }.getOrNull()
+            ?: 0f
+    }
+    LaunchedEffect(navUi.active, navUi.plannedRoutes.isNotEmpty()) {
+        if (navUi.active) {
+            routeTab = "NAV"
+            searchExpanded = false
+        } else if (navUi.plannedRoutes.isNotEmpty()) {
+            routeTab = "ROTA"
+            searchExpanded = false
+        } else {
+            routeTab = "ROTA"
+            searchExpanded = true
+        }
+    }
+    // Device compass for compass-oriented map view (only registered while that mode is selected).
+    DisposableEffect(compassOrientation) {
+        if (!compassOrientation) {
+            compassHeading = null
+            return@DisposableEffect onDispose {}
+        }
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        if (sensorManager == null) return@DisposableEffect onDispose {}
+        val rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val magSensor = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+        var gravity: FloatArray? = null
+        var geomagnetic: FloatArray? = null
+        var lastUpdate = 0L
+        fun updateAzimuth(azimuthDegrees: Float) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastUpdate < 70L) return
+            lastUpdate = now
+            val normalized = ((azimuthDegrees % 360f) + 360f) % 360f
+            val previous = compassHeading
+            compassHeading = if (previous == null) normalized else {
+                val delta = ((normalized - previous + 540f) % 360f) - 180f
+                (previous + delta * 0.35f + 360f) % 360f
+            }
+        }
+        fun updateFromAccelMag(accel: FloatArray, mag: FloatArray) {
+            val rotationMatrix = FloatArray(9)
+            val inclination = FloatArray(9)
+            if (SensorManager.getRotationMatrix(rotationMatrix, inclination, accel, mag)) {
+                val orientation = FloatArray(3)
+                SensorManager.getOrientation(rotationMatrix, orientation)
+                updateAzimuth(Math.toDegrees(orientation[0].toDouble()).toFloat())
+            }
+        }
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                runCatching {
+                    when (event.sensor.type) {
+                        Sensor.TYPE_ROTATION_VECTOR -> {
+                            val rotationMatrix = FloatArray(9)
+                            val orientation = FloatArray(3)
+                            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                            SensorManager.getOrientation(rotationMatrix, orientation)
+                            updateAzimuth(Math.toDegrees(orientation[0].toDouble()).toFloat())
+                        }
+                        Sensor.TYPE_ACCELEROMETER -> {
+                            gravity = event.values.clone()
+                            val mag = geomagnetic
+                            if (mag != null) updateFromAccelMag(gravity!!, mag)
+                        }
+                        Sensor.TYPE_MAGNETIC_FIELD -> {
+                            geomagnetic = event.values.clone()
+                            val accel = gravity
+                            if (accel != null) updateFromAccelMag(accel, geomagnetic!!)
+                        }
+                    }
+                }
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (rotationSensor != null) {
+            sensorManager.registerListener(listener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+        } else {
+            accelSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
+            magSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
+        }
+        onDispose {
+            runCatching { sensorManager.unregisterListener(listener) }
+        }
+    }
     // Creating a MapView can fail on devices with an incompatible/incomplete MapLibre native runtime.
     // Keep that failure local to the map surface instead of taking down the whole app on tab open.
     val mapViewResult = remember { runCatching { MapView(context) } }
@@ -325,23 +434,46 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    // Camera follows the planned route or the vehicle during navigation.
-    LaunchedEffect(navUi.plannedRoutes, navUi.selectedRouteIndex, navUi.active) {
+    // Full-route tab: fit the complete planned/active trail in the map view.
+    LaunchedEffect(mapRef, styleLoaded, routeTab, navUi.route, navUi.plannedRoutes, navUi.selectedRouteIndex, navUi.currentRouteId) {
+        if (routeTab != "ROTA") return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex) ?: return@LaunchedEffect
-        if (navUi.active || route.geometry.size < 2) return@LaunchedEffect
+        if (route.geometry.size < 2) return@LaunchedEffect
         runCatching {
             val box = BoundingBox.of(route.geometry).expand(150.0)
             val bounds = LatLngBounds.from(box.north, box.east, box.south, box.west)
             map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 70), 500)
         }
     }
-    LaunchedEffect(navUi.active, navUi.progress?.progressMeters) {
-        if (!navUi.active) return@LaunchedEffect
+    // Close navigation view: follow the vehicle, orient by compass or movement, 2D/3D tilt.
+    LaunchedEffect(
+        mapRef, styleLoaded, routeTab, navUi.active, navUi.selectedRouteIndex, selectedRouteForMap,
+        navUi.progress?.progressMeters, navUi.vehicleBearingDegrees, is3D, compassOrientation, followMovement, compassHeading,
+    ) {
+        if (routeTab != "NAV") return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
-        val route = navUi.route ?: return@LaunchedEffect
-        val vehicle = Polyline.pointAt(route.geometry, navUi.progress?.progressMeters ?: 0.0)
-        runCatching { map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(vehicle.latitude, vehicle.longitude), 16.5), 800) }
+        val route = selectedRouteForMap ?: return@LaunchedEffect
+        if (route.geometry.size < 2) return@LaunchedEffect
+        val progressMeters = if (navUi.active) (navUi.progress?.progressMeters ?: 0.0) else 0.0
+        val target = runCatching { Polyline.pointAt(route.geometry, progressMeters) }.getOrNull()
+            ?: route.geometry.firstOrNull() ?: return@LaunchedEffect
+        val bearing = when {
+            compassOrientation -> compassHeading ?: movementBearing
+            followMovement -> movementBearing
+            else -> 0f
+        }
+        val tilt = if (is3D) 50f else 0f
+        val zoom = if (navUi.active) { if (is3D) 16.8 else 17.4 } else 15.5
+        runCatching {
+            val position = CameraPosition.Builder()
+                .target(LatLng(target.latitude, target.longitude))
+                .zoom(zoom)
+                .tilt(tilt.toDouble())
+                .bearing(bearing.toDouble())
+                .build()
+            map.moveCamera(CameraUpdateFactory.newCameraPosition(position))
+        }
     }
 
     val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -367,11 +499,17 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(10.dp).widthIn(max = 560.dp)
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.93f), RoundedCornerShape(16.dp))
-                    .padding(12.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    .padding(12.dp).heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!styleLoaded) {
                     Text(if (mapError) "Não foi possível carregar o estilo do mapa. A navegação e a análise continuam a funcionar." else "A carregar o mapa base… (sem Internet os tiles podem não carregar; a análise da rota continua disponível)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (hasRouteForMap) {
+                    TabRow(selectedTabIndex = if (routeTab == "NAV") 0 else 1, modifier = Modifier.fillMaxWidth()) {
+                        Tab(selected = routeTab == "NAV", onClick = { routeTab = "NAV" }, text = { Text("Navegação") })
+                        Tab(selected = routeTab == "ROTA", onClick = { routeTab = "ROTA" }, text = { Text("Rota completa") })
+                    }
                 }
                 if (settings.rallyMode) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -385,16 +523,24 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                     Text("Rally mode escolhe caminhos de terra sempre que possível; confirme sempre as condições, a transitabilidade e a legalidade dos trilhos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (!navUi.active) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Pesquisar destino") }, modifier = Modifier.weight(1f), singleLine = true)
-                        Button(onClick = { vm.search(query) }, enabled = query.isNotBlank() && !searching) { Text(if (searching) "…" else "Procurar") }
-                    }
-                    if (searchResults.isNotEmpty()) {
-                        searchResults.forEach { place ->
-                            TextButton(onClick = { vm.planRoute(place) }) { Text(place.displayName.take(110), style = MaterialTheme.typography.bodyLarge) }
+                    val showSearchBar = navUi.plannedRoutes.isEmpty() || searchExpanded
+                    if (showSearchBar) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Pesquisar destino") }, modifier = Modifier.weight(1f), singleLine = true)
+                            Button(onClick = { vm.search(query) }, enabled = query.isNotBlank() && !searching) { Text(if (searching) "…" else "Procurar") }
+                        }
+                        if (searchResults.isNotEmpty()) {
+                            searchResults.forEach { place ->
+                                TextButton(onClick = { searchExpanded = false; vm.planRoute(place) }) { Text(place.displayName.take(110), style = MaterialTheme.typography.bodyLarge) }
+                            }
+                        }
+                        Text("Toque longamente no mapa para escolher um destino, ou pesquise acima. © OpenStreetMap contributors.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Destino: ${navUi.destinationName ?: "escolhido"}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { searchExpanded = true }) { Text("Novo destino") }
                         }
                     }
-                    Text("Toque longamente no mapa para escolher um destino, ou pesquise acima. © OpenStreetMap contributors.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!hasLocation && !(settings.developerMode && settings.simulationEnabled)) {
                         Button(onClick = { permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }) { Text("Conceder permissão de localização") }
                     }
@@ -534,7 +680,36 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                     }
                 }
             }
-            Box(modifier = Modifier.weight(1f))
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (hasRouteForMap) {
+                    Row(
+                        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(selected = !is3D, onClick = { is3D = false }, label = { Text("2D") })
+                        FilterChip(selected = is3D, onClick = { is3D = true }, label = { Text("3D") })
+                        FilterChip(
+                            selected = compassOrientation,
+                            onClick = {
+                                compassOrientation = !compassOrientation
+                                if (compassOrientation) followMovement = false
+                            },
+                            label = { Text("Bússola") },
+                        )
+                        FilterChip(
+                            selected = followMovement,
+                            onClick = {
+                                followMovement = !followMovement
+                                if (followMovement) compassOrientation = false
+                            },
+                            label = { Text("Movimento") },
+                        )
+                    }
+                }
+            }
             AttributionFooter(
                 if (useLocalBasemap) "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa base offline: ${nationalRegion?.name ?: "pacote nacional"} (Natural Earth + OSM)"
                 else "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa: MapLibre" + if (styleLoaded) "" else " (base indisponível)",

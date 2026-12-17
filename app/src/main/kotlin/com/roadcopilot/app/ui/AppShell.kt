@@ -72,7 +72,7 @@ enum class AppSection(val label: String, val icon: ImageVector) {
 fun RoadCopilotRoot(vm: AppViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     RoadCopilotTheme(themeMode = settings.themeMode, nightHighContrast = settings.nightHighContrast) {
-        var section by rememberSaveable { mutableStateOf(AppSection.DASHBOARD) }
+        var section by rememberSaveable { mutableStateOf(AppSection.NAVIGATION) }
         // Never capture the initial default AppSettings value in saveable state: the DataStore flow
         // emits asynchronously, so an accepted notice could otherwise reappear on cold start.
         var safetyNoticeDismissed by rememberSaveable { mutableStateOf(false) }

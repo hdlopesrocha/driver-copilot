@@ -139,6 +139,7 @@ data class NavigationUiState(
     val offlineRouteUsed: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    val vehicleBearingDegrees: Double? = null,
     val tripId: String? = null,
     val simulation: Boolean = false,
     val profileName: String = "",
@@ -720,7 +721,9 @@ class NavigationSessionManager @Inject constructor(
         val analysis = activeAnalysis ?: return
         val route = activeRoute ?: return
         val now = container.time.nowMillis()
-        _ui.update { it.copy(progress = progress) }
+        val vehicleBearing = fix?.bearingDegrees?.takeIf { it.isFinite() }
+            ?: runCatching { Polyline.headingAt(route.geometry, progress.progressMeters) }.getOrNull()
+        _ui.update { it.copy(progress = progress, vehicleBearingDegrees = vehicleBearing) }
         container.currentProgressMeters = progress.progressMeters
 
         if (progress.offRoute && tracker?.shouldRecalculate() == true && !recalculating && now - lastRecalcAttemptAt > 8_000L) {

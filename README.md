@@ -66,10 +66,15 @@ by the user before installation.
 
 ## Main features (implemented)
 
-- **OpenStreetMap navigation**: MapLibre Native map, Nominatim explicit search, OSRM and Valhalla
-  providers, alternatives, avoid preferences, GPS tracking, confidence-based map matching, off-route
-  detection and recalculation (including offline recalculation from downloaded graphs or the active/
-  saved route's captured OSM corridor), route snapshots for offline reuse.
+- **Map-first OpenStreetMap navigation**: the main app screen is the full-screen MapLibre map. With
+  no route it shows a compact destination search bar (or long-press on the map); once a route exists,
+  a tab switches between `Navegação` (close real-time follow view) and `Rota completa` (entire trail
+  framed). Active navigation shows position-dependent maneuver/curve/hazard/voice warnings in real
+  time and offers 2D/3D tilt plus orientation controls: device compass (`Bússola`), heading-up aligned
+  with movement (`Movimento`) or north-up. Nominatim explicit search, OSRM and Valhalla providers,
+  alternatives, avoid preferences, GPS tracking, confidence-based map matching, off-route detection
+  and recalculation (including offline recalculation from downloaded graphs or the active/saved
+  route's captured OSM corridor), and route snapshots for offline reuse.
 - **Road geometry engine**: resampling, Savitzky–Golay smoothing, signed curvature (heading derivative +
   Menger circumcircle cross-check), segmentation, five-level classification (very slight → very
   sharp), hairpins, tightening/opening/compound shapes, S-curves, reverse curves, consecutive sharp
