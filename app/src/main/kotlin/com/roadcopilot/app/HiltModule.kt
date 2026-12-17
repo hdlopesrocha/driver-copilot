@@ -19,6 +19,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.io.File
+import java.util.Date
 
 @HiltAndroidApp
 class RoadCopilotApp : Application() {
@@ -26,11 +28,25 @@ class RoadCopilotApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashLogger()
         // MapLibre Native requires a process-wide instance before any MapView is created.
         MapLibre.getInstance(this)
         OfflineEngine.initialize(this, container.db, container.settingsRepository)
         createNotificationChannels()
         container.initialize()
+    }
+
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val dir = getExternalFilesDir(null) ?: filesDir
+                File(dir, "last_crash.txt").writeText(
+                    "${Date()} thread=${thread.name}\n${error.stackTraceToString()}",
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
     }
 
     private fun createNotificationChannels() {

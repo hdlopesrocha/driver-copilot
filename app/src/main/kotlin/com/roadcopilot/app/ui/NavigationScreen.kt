@@ -185,47 +185,73 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 
     var query by rememberSaveable { mutableStateOf("") }
-    val mapView = remember { MapView(context) }
+    // Creating a MapView can fail on devices with an incompatible/incomplete MapLibre native runtime.
+    // Keep that failure local to the map surface instead of taking down the whole app on tab open.
+    val mapViewResult = remember { runCatching { MapView(context) } }
+    val mapView = mapViewResult.getOrNull()
+    var mapFailed by remember { mutableStateOf(mapView == null) }
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleLoaded by remember { mutableStateOf(false) }
     var mapError by remember { mutableStateOf(false) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, mapView) {
+        val view = mapView
+        if (view == null) {
+            mapFailed = true
+            return@DisposableEffect onDispose {}
+        }
+        val created = runCatching { view.onCreate(null) }.isSuccess
+        if (!created) {
+            mapFailed = true
+            mapError = true
+            return@DisposableEffect onDispose {}
+        }
         var started = false
-        mapView.onCreate(null)
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> { mapView.onStart(); started = true }
-                Lifecycle.Event.ON_RESUME -> { if (started) mapView.onResume() else { mapView.onStart(); mapView.onResume(); started = true } }
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
-                else -> {}
-            }
+            runCatching {
+                when (event) {
+                    Lifecycle.Event.ON_START -> { view.onStart(); started = true }
+                    Lifecycle.Event.ON_RESUME -> { if (started) view.onResume() else { view.onStart(); view.onResume(); started = true } }
+                    Lifecycle.Event.ON_PAUSE -> view.onPause()
+                    Lifecycle.Event.ON_STOP -> view.onStop()
+                    Lifecycle.Event.ON_DESTROY -> view.onDestroy()
+                    else -> {}
+                }
+            }.onFailure { mapError = true }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            mapView.onStart(); started = true
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
-        }
+        runCatching {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                view.onStart(); started = true
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onResume()
+            }
+        }.onFailure { mapError = true }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            runCatching { mapView.onStop(); mapView.onDestroy() }
+            runCatching { view.onStop(); view.onDestroy() }
         }
     }
 
-    LaunchedEffect(Unit) {
-        mapView.getMapAsync { map ->
-            mapRef = map
-            map.setMinZoomPreference(3.0); map.setMaxZoomPreference(19.0)
-            runCatching { map.uiSettings.isAttributionEnabled = true; map.uiSettings.isCompassEnabled = true }
-            map.addOnMapLongClickListener { latLng ->
-                if (!vm.navUi.value.active) vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
-                true
+    LaunchedEffect(Unit, mapView, mapFailed) {
+        val view = mapView
+        if (view == null || mapFailed) return@LaunchedEffect
+        runCatching {
+            view.getMapAsync { map ->
+                runCatching {
+                    mapRef = map
+                    map.setMinZoomPreference(3.0); map.setMaxZoomPreference(19.0)
+                    runCatching { map.uiSettings.isAttributionEnabled = true; map.uiSettings.isCompassEnabled = true }
+                    map.addOnMapLongClickListener { latLng ->
+                        if (!vm.navUi.value.active) vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
+                        true
+                    }
+                    val last = runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
+                    if (last != null) {
+                        runCatching { map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(last.latitude, last.longitude), 13.0)) }
+                    }
+                }.onFailure { mapError = true; mapRef = null }
             }
-            val last = runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
-            if (last != null) map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(last.latitude, last.longitude), 13.0))
-        }
+        }.onFailure { mapFailed = true; mapError = true }
     }
 
     val onlineStyleUrl = settings.mapStyleUrl.ifBlank { DEFAULT_ONLINE_STYLE_URL }
@@ -323,7 +349,20 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        if (mapView != null && !mapFailed) {
+            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "O mapa não está disponível neste dispositivo. A pesquisa e o cálculo de rotas continuam disponíveis.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(24.dp),
+                )
+            }
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(10.dp).widthIn(max = 560.dp)
