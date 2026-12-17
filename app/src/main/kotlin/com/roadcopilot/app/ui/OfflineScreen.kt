@@ -64,6 +64,7 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     val tileSource = remember(settings.tileSourceId, settings.customTileUrlTemplate, settings.customTileOfflineAllowed) { TileSources.resolve(settings) }
     val currentLocation = remember { vm.container.locationProvider.lastKnownFix()?.point }
+    val nationalPack = regions.firstOrNull { it.regionType == "NATIONAL" }
 
     val box: BoundingBox? = when (mode) {
         0 -> currentLocation?.let { BoundingBox.around(it, radiusKm * 1000.0) }
@@ -97,6 +98,37 @@ fun OfflineScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             Text(
                 "O servidor público de tiles da OpenStreetMap não é utilizado. A fonte predefinida (OpenFreeMap) permite descargas iniciadas pelo utilizador dentro dos limites acima; outras fontes personalizadas só permitem offline se confirmar que o fornecedor o autoriza nas Definições.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        SectionCard(title = "Mapa de Portugal inteiro (pacote nacional)") {
+            Text(
+                "Pacote offline próprio gerado a partir do extrato oficial de Portugal (Geofabrik/OSM): inclui a rede rodoviária classificada (autoestradas, itinerários principais/complementares e estradas regionais), análise de curvas/perigos e um mapa base vetorial simplificado. Não usa Overpass nem os limites por descarga da OpenFreeMap. Ruas locais detalhadas continuam disponíveis nas regiões/corredores.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            InfoRow("Fonte", "Geofabrik Portugal (OSM) · ODbL 1.0")
+            val nationalStatus = when (nationalPack?.downloadStatus) {
+                null -> "Não descarregado"; "QUEUED" -> "Na fila"; "DOWNLOADING" -> "A descarregar"
+                "COMPLETED" -> "Instalado"; "FAILED" -> "Falhou"; "CANCELLED" -> "Cancelado"; else -> nationalPack.downloadStatus
+            }
+            InfoRow("Estado", nationalStatus, emphasize = nationalPack?.downloadStatus == "COMPLETED")
+            nationalPack?.errorMessage?.let { Text("Erro: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+            val nationalDownloading = nationalPack?.downloadStatus in setOf("QUEUED", "DOWNLOADING")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (nationalPack?.downloadStatus == "COMPLETED") {
+                    OutlinedButton(onClick = { vm.updateRegion(nationalPack.regionId) }, enabled = !busy && !nationalDownloading) { Text("Atualizar pacote nacional") }
+                } else {
+                    Button(onClick = { vm.downloadNationalPack() }, enabled = !busy && !nationalDownloading) {
+                        Text(if (busy || nationalDownloading) "A descarregar…" else if (nationalPack?.downloadStatus == "FAILED") "Tentar novamente" else "Descarregar Portugal inteiro")
+                    }
+                }
+                if (nationalDownloading && nationalPack != null) {
+                    OutlinedButton(onClick = { vm.cancelRegion(nationalPack.regionId) }) { Text("Cancelar") }
+                }
+            }
+            Text(
+                "Os limites de 1 500 km² e 3 000 tiles não se aplicam a este pacote. O progresso detalhado aparece em Regiões descarregadas.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
@@ -206,14 +238,20 @@ private fun RegionCard(vm: AppViewModel, region: OfflineRegionEntity) {
             )
         }
         Text(
-            "${if (region.regionType == "CORRIDOR") "Corredor" else "Área"} · ${formatNumber(region.south, 3)} a ${formatNumber(region.north, 3)}, ${formatNumber(region.west, 3)} a ${formatNumber(region.east, 3)}",
+            "${when (region.regionType) { "CORRIDOR" -> "Corredor"; "NATIONAL" -> "Pacote nacional"; else -> "Área" }} · ${formatNumber(region.south, 3)} a ${formatNumber(region.north, 3)}, ${formatNumber(region.west, 3)} a ${formatNumber(region.east, 3)}",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        InfoRow("Mapas vetoriais", when (region.mapDataStatus) { "COMPLETED" -> "Descarregados"; "DOWNLOADING" -> "A descarregar"; "QUEUED" -> "Na fila"; "PAUSED" -> "Em pausa"; "NOT_REQUESTED" -> "Não incluídos"; "FAILED" -> "Falharam"; "CANCELLED" -> "Cancelados"; else -> region.mapDataStatus })
+        val mapLabel = if (region.regionType == "NATIONAL") {
+            when (region.mapDataStatus) { "COMPLETED" -> "Mapa base offline próprio"; "DOWNLOADING" -> "A instalar"; "QUEUED" -> "Na fila"; "FAILED" -> "Falhou"; "CANCELLED" -> "Cancelado"; else -> region.mapDataStatus }
+        } else {
+            when (region.mapDataStatus) { "COMPLETED" -> "Descarregados"; "DOWNLOADING" -> "A descarregar"; "QUEUED" -> "Na fila"; "PAUSED" -> "Em pausa"; "NOT_REQUESTED" -> "Não incluídos"; "FAILED" -> "Falharam"; "CANCELLED" -> "Cancelados"; else -> region.mapDataStatus }
+        }
+        InfoRow("Mapas vetoriais", mapLabel)
         InfoRow("Dados rodoviários / grafo", when (region.routingDataStatus) { "COMPLETED" -> "Prontos"; "PENDING" -> "Pendentes"; "CORRUPTED" -> "Corrompidos"; else -> region.routingDataStatus })
         InfoRow("Análise rodoviária offline", region.roadAnalysisStatus)
         InfoRow("Integridade", region.integrityStatus)
-        InfoRow("Tiles / segmentos", "${region.tileCount} tiles · ${region.roadSegmentCount} segmentos dirigidos")
+        if (region.regionType == "NATIONAL") InfoRow("Segmentos dirigidos", "${region.roadSegmentCount} · mapa base próprio")
+        else InfoRow("Tiles / segmentos", "${region.tileCount} tiles · ${region.roadSegmentCount} segmentos dirigidos")
         InfoRow("Armazenamento", OfflineRegionManager.formatBytes(region.storageSizeBytes))
         InfoRow("Versão dos dados", region.dataVersion)
         InfoRow("Descarregada / atualizada", "${region.downloadDate?.let(::formatDate) ?: "—"} / ${region.lastUpdate?.let(::formatDate) ?: "—"}")
@@ -226,20 +264,32 @@ private fun RegionCard(vm: AppViewModel, region: OfflineRegionEntity) {
             tasks.forEach { t -> TaskRow(t) }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            when (region.downloadStatus) {
-                "QUEUED", "DOWNLOADING" -> {
-                    OutlinedButton(onClick = { vm.pauseRegion(region.regionId) }) { Text("Pausar") }
-                    OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+            if (region.regionType == "NATIONAL") {
+                when (region.downloadStatus) {
+                    "QUEUED", "DOWNLOADING" -> OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+                    "PAUSED" -> Button(onClick = { vm.resumeRegion(region.regionId) }) { Text("Retomar") }
+                    "FAILED" -> {
+                        Button(onClick = { vm.retryRegion(region.regionId) }) { Text("Tentar novamente") }
+                        OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+                    }
+                    "COMPLETED" -> OutlinedButton(onClick = { vm.updateRegion(region.regionId) }) { Text("Atualizar") }
                 }
-                "PAUSED" -> {
-                    Button(onClick = { vm.resumeRegion(region.regionId) }) { Text("Retomar") }
-                    OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+            } else {
+                when (region.downloadStatus) {
+                    "QUEUED", "DOWNLOADING" -> {
+                        OutlinedButton(onClick = { vm.pauseRegion(region.regionId) }) { Text("Pausar") }
+                        OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+                    }
+                    "PAUSED" -> {
+                        Button(onClick = { vm.resumeRegion(region.regionId) }) { Text("Retomar") }
+                        OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+                    }
+                    "FAILED" -> {
+                        Button(onClick = { vm.retryRegion(region.regionId) }) { Text("Tentar novamente") }
+                        OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
+                    }
+                    "COMPLETED" -> OutlinedButton(onClick = { vm.updateRegion(region.regionId) }) { Text("Atualizar") }
                 }
-                "FAILED" -> {
-                    Button(onClick = { vm.retryRegion(region.regionId) }) { Text("Tentar novamente") }
-                    OutlinedButton(onClick = { vm.cancelRegion(region.regionId) }) { Text("Cancelar") }
-                }
-                "COMPLETED" -> OutlinedButton(onClick = { vm.updateRegion(region.regionId) }) { Text("Atualizar") }
             }
             OutlinedButton(onClick = { confirmDelete = true }) { Text("Eliminar") }
         }
@@ -258,8 +308,15 @@ private fun RegionCard(vm: AppViewModel, region: OfflineRegionEntity) {
 @Composable
 private fun TaskRow(task: OfflineDownloadTaskEntity) {
     Column {
+        val taskLabel = when (task.downloadType) {
+            "NATIONAL_PACK" -> "Pacote nacional (descarga e instalação)"
+            "ROAD_DATA" -> "Dados rodoviários"
+            "GRAPH_BUILD" -> "Construção do grafo"
+            "MAP_PACK" -> "Mapas vetoriais"
+            else -> task.downloadType
+        }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(task.downloadType, style = MaterialTheme.typography.bodyLarge)
+            Text(taskLabel, style = MaterialTheme.typography.bodyLarge)
             Text("${task.status.lowercase()} · ${task.progress}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LinearProgressIndicator(progress = { task.progress / 100f }, modifier = Modifier.fillMaxWidth())

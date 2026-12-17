@@ -14,6 +14,8 @@ import com.roadcopilot.hazard.OsmCorridor
 import com.roadcopilot.hazard.OsmNode
 import com.roadcopilot.hazard.OsmRestriction
 import com.roadcopilot.hazard.OsmWay
+import com.roadcopilot.offline.CompactNationalGraph
+import com.roadcopilot.offline.CompactNationalRouter
 import com.roadcopilot.offline.GraphCodec
 import com.roadcopilot.offline.GraphIntegrityException
 import com.roadcopilot.offline.OfflineGraphBuilder
@@ -23,8 +25,10 @@ import com.roadcopilot.routing.RouteRequest
 import com.roadcopilot.routing.RouteResponse
 import com.roadcopilot.routing.RoutingProvider
 import com.roadcopilot.settings.AppSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -70,6 +74,7 @@ class OfflineRegionManager(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val appContext = context.applicationContext
+    val nationalPackManager = NationalPackManager(appContext, db)
 
     fun observeRegions(): Flow<List<OfflineRegionEntity>> = db.offlineDao().observeRegions()
     fun observeTasks(regionId: String): Flow<List<OfflineDownloadTaskEntity>> = db.offlineDao().observeTasks(regionId)
@@ -192,6 +197,7 @@ class OfflineRegionManager(
     suspend fun pauseRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
+        if (region.regionType == "NATIONAL") return
         if (region.downloadStatus !in setOf("QUEUED", "DOWNLOADING")) return
         dao.upsertRegion(region.copy(downloadStatus = "PAUSED"))
         dao.setActiveTaskStatus(regionId, "PAUSED")
@@ -201,6 +207,7 @@ class OfflineRegionManager(
     suspend fun resumeRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
+        if (region.regionType == "NATIONAL") return
         if (region.downloadStatus != "PAUSED" && region.downloadStatus != "FAILED") return
         dao.upsertRegion(region.copy(downloadStatus = "QUEUED", errorMessage = null))
         val tasks = dao.getTasks(regionId)
@@ -214,6 +221,7 @@ class OfflineRegionManager(
     suspend fun cancelRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
+        if (region.regionType == "NATIONAL") { nationalPackManager.cancel(); return }
         dao.upsertRegion(region.copy(downloadStatus = "CANCELLED", mapDataStatus = if (region.includeMapTiles) "CANCELLED" else "NOT_REQUESTED"))
         dao.setActiveTaskStatus(regionId, "CANCELLED")
         engine().deleteLocalFiles(regionId)
@@ -222,6 +230,10 @@ class OfflineRegionManager(
     suspend fun retryRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
+        if (region.regionType == "NATIONAL") {
+            nationalPackManager.startDownload(engine().settingsRepository.current().nationalPackUrl).getOrThrow()
+            return
+        }
         if (region.downloadStatus !in setOf("FAILED", "PAUSED")) return
         dao.upsertRegion(region.copy(downloadStatus = "QUEUED", errorMessage = null, integrityStatus = "UNVERIFIED"))
         for (task in dao.getTasks(regionId)) if (task.status in setOf("FAILED", "PAUSED", "CANCELLED")) dao.updateTask(task.copy(status = "QUEUED", errorMessage = null, progress = 0))
@@ -232,6 +244,10 @@ class OfflineRegionManager(
     suspend fun updateRegion(regionId: String) {
         val dao = db.offlineDao()
         val region = dao.getRegion(regionId) ?: return
+        if (region.regionType == "NATIONAL") {
+            nationalPackManager.startDownload(engine().settingsRepository.current().nationalPackUrl).getOrThrow()
+            return
+        }
         dao.upsertRegion(region.copy(downloadStatus = "QUEUED", errorMessage = null, integrityStatus = "UNVERIFIED", dataVersion = region.dataVersion + "+updating"))
         for (task in dao.getTasks(regionId)) dao.updateTask(task.copy(status = "QUEUED", progress = 0, errorMessage = null, startedAt = null, completedAt = null))
         engine().enqueue(regionId, replace = true)
@@ -239,8 +255,9 @@ class OfflineRegionManager(
 
     /** Deletes a region, its database rows, local files and offline map pack. */
     suspend fun deleteRegion(regionId: String) {
-        engine().deleteLocalFiles(regionId)
         val dao = db.offlineDao()
+        val region = dao.getRegion(regionId)
+        if (region?.regionType == "NATIONAL") nationalPackManager.delete() else engine().deleteLocalFiles(regionId)
         dao.deleteTasks(regionId)
         dao.deleteRegion(regionId)
     }
@@ -250,6 +267,7 @@ class OfflineRegionManager(
         val now = clock()
         var count = 0
         for (region in db.offlineDao().getRegions()) {
+            if (region.regionType == "NATIONAL") continue
             if (region.autoUpdate && region.downloadStatus == "COMPLETED" && isOutdated(region, now)) {
                 updateRegion(region.regionId); count++
             }
@@ -296,13 +314,34 @@ class OfflineRoutingProvider(
     private val appContext = context.applicationContext
     @Volatile private var cachedKey: String? = null
     @Volatile private var cachedGraph: OfflineRoadGraph? = null
+    @Volatile private var cachedCompactKey: String? = null
+    @Volatile private var cachedCompactGraph: CompactNationalGraph? = null
 
-    suspend fun loadMergedGraph(): OfflineRoadGraph? {
+    suspend fun loadNationalGraph(): CompactNationalGraph? = withContext(Dispatchers.Default) {
         val dao = db.offlineDao()
-        val regions = dao.getRegions().filter { it.routingDataStatus == "COMPLETED" && it.graphPath != null && File(it.graphPath).exists() }
-        if (regions.isEmpty()) return null
+        val region = dao.getRegions().firstOrNull {
+            it.regionType == "NATIONAL" && it.routingDataStatus == "COMPLETED" && it.graphPath != null && File(it.graphPath).exists()
+        } ?: return@withContext null
+        val key = "${region.regionId}:${region.graphChecksum}"
+        cachedCompactGraph?.let { if (cachedCompactKey == key) return@withContext it }
+        try {
+            val graph = CompactNationalGraph.load(File(region.graphPath!!))
+            cachedCompactKey = key; cachedCompactGraph = graph
+            graph
+        } catch (e: Exception) {
+            runCatching { dao.upsertRegion(region.copy(integrityStatus = "CORRUPTED", routingDataStatus = "CORRUPTED", errorMessage = "Dados offline corrompidos: ${e.message}")) }
+            null
+        }
+    }
+
+    suspend fun loadMergedGraph(): OfflineRoadGraph? = withContext(Dispatchers.Default) {
+        val dao = db.offlineDao()
+        val regions = dao.getRegions().filter {
+            it.regionType != "NATIONAL" && it.routingDataStatus == "COMPLETED" && it.graphPath != null && File(it.graphPath).exists()
+        }
+        if (regions.isEmpty()) return@withContext null
         val key = regions.joinToString("|") { "${it.regionId}:${it.graphChecksum}" }
-        cachedGraph?.let { if (cachedKey == key) return it }
+        cachedGraph?.let { if (cachedKey == key) return@withContext it }
         val graphs = ArrayList<OfflineRoadGraph>()
         for (region in regions) {
             val bytes = runCatching { File(region.graphPath!!).readBytes() }.getOrNull()
@@ -321,18 +360,25 @@ class OfflineRoutingProvider(
                 runCatching { dao.upsertRegion(region.copy(integrityStatus = "CORRUPTED", errorMessage = "Dados offline corrompidos: ${e.message}")) }
             }
         }
-        if (graphs.isEmpty()) return null
+        if (graphs.isEmpty()) return@withContext null
         val merged = if (graphs.size == 1) graphs[0] else OfflineGraphBuilder.merge(graphs, "offline")
         cachedKey = key; cachedGraph = merged
-        return merged
+        merged
     }
 
-    suspend fun hasOfflineGraph(): Boolean = loadMergedGraph() != null
+    suspend fun hasOfflineGraph(): Boolean = loadNationalGraph() != null || loadMergedGraph() != null
 
-    override suspend fun route(request: RouteRequest): Result<RouteResponse> = runCatching {
-        val graph = loadMergedGraph() ?: error("Sem dados de navegação offline. Descarregue uma região em Mapas offline.")
-        val result = OfflineRouter(graph).route(request).getOrThrow()
-        RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = id)
+    override suspend fun route(request: RouteRequest): Result<RouteResponse> = withContext(Dispatchers.Default) {
+        runCatching {
+            val national = loadNationalGraph()
+            if (national != null) {
+                val result = CompactNationalRouter(national).route(request).getOrThrow()
+                return@runCatching RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = id)
+            }
+            val graph = loadMergedGraph() ?: error("Sem dados de navegação offline. Descarregue uma região em Mapas offline.")
+            val result = OfflineRouter(graph).route(request).getOrThrow()
+            RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = id)
+        }
     }
 }
 
@@ -341,23 +387,80 @@ class OfflineCorridorRepository(context: Context, private val db: RoadCopilotDat
     private val appContext = context.applicationContext
     private val engine get() = OfflineEngine.get(appContext)
 
-    suspend fun corridorForBoundingBox(box: BoundingBox): OsmCorridor? {
+    suspend fun corridorForBoundingBox(box: BoundingBox): OsmCorridor? = corridorForRoute(emptyList(), box)
+
+    /**
+     * Loads OSM corridor data covering a route. For national packs, only cells intersected by the
+     * route geometry are opened and ways/nodes far from the route are discarded so country-sized
+     * packs stay memory-bounded.
+     */
+    suspend fun corridorForRoute(routeGeometry: List<GeoPoint>, box: BoundingBox): OsmCorridor? = withContext(Dispatchers.IO) {
         val expanded = box.expand(500.0)
         val regions = db.offlineDao().getRegions().filter {
             it.routingDataStatus == "COMPLETED" && it.roadDataPath != null && File(it.roadDataPath).exists() &&
                 BoundingBox(it.south, it.west, it.north, it.east).intersects(expanded)
         }
-        if (regions.isEmpty()) return null
+        if (regions.isEmpty()) return@withContext null
         val ways = LinkedHashMap<Long, OsmWay>()
         val nodes = LinkedHashMap<Long, OsmNode>()
         val restrictions = LinkedHashMap<Long, OsmRestriction>()
-        for (region in regions) {
-            val corridor = runCatching { CorridorFileCodec.decode(File(region.roadDataPath!!).readBytes()) }.getOrNull() ?: continue
-            corridor.ways.forEach { if (it.id !in ways) ways[it.id] = it }
-            corridor.nodes.forEach { if (it.id !in nodes) nodes[it.id] = it }
-            corridor.restrictions.forEach { if (it.id !in restrictions) restrictions[it.id] = it }
+        val coarseDeg = 0.5
+        val fineDeg = 0.005
+        fun cellKey(r: Int, c: Int): Long = (r.toLong() shl 32) xor (c.toLong() and 0xFFFFFFFFL)
+        val routeCoarse = HashSet<Long>()
+        val routeFine = HashSet<Long>()
+        for (p in routeGeometry) {
+            val cr = kotlin.math.floor(p.latitude / coarseDeg).toInt()
+            val cc = kotlin.math.floor(p.longitude / coarseDeg).toInt()
+            for (dr in -1..1) for (dc in -1..1) routeCoarse.add(cellKey(cr + dr, cc + dc))
+            val fr = kotlin.math.floor(p.latitude / fineDeg).toInt()
+            val fc = kotlin.math.floor(p.longitude / fineDeg).toInt()
+            for (dr in -1..1) for (dc in -1..1) routeFine.add(cellKey(fr + dr, fc + dc))
         }
-        if (ways.isEmpty()) return null
-        return OsmCorridor(ways.values.toList(), nodes.values.toList(), "offline_regions", restrictions.values.toList())
+        fun nearRoute(p: GeoPoint): Boolean =
+            cellKey(kotlin.math.floor(p.latitude / fineDeg).toInt(), kotlin.math.floor(p.longitude / fineDeg).toInt()) in routeFine
+        fun merge(corridor: OsmCorridor, filtered: Boolean) {
+            val keptWayIds = HashSet<Long>()
+            corridor.ways.forEach {
+                if (filtered && it.points.none(::nearRoute)) return@forEach
+                if (it.id !in ways) ways[it.id] = it
+                keptWayIds.add(it.id)
+            }
+            corridor.nodes.forEach {
+                if (filtered && !nearRoute(it.point)) return@forEach
+                if (it.id !in nodes) nodes[it.id] = it
+            }
+            corridor.restrictions.forEach {
+                if (filtered && (it.fromWayId !in keptWayIds || it.toWayId !in keptWayIds)) return@forEach
+                if (it.id !in restrictions) restrictions[it.id] = it
+            }
+        }
+        for (region in regions) {
+            val path = File(region.roadDataPath!!)
+            if (region.regionType == "NATIONAL" && path.isDirectory) {
+                val indexFile = File(path, "index.json")
+                val index = runCatching { NationalCorridorIndex.parse(indexFile.readText()) }.getOrNull() ?: continue
+                val rootPath = path.canonicalPath + File.separator
+                val grid = index.cellDegrees
+                val selected = if (routeGeometry.isNotEmpty()) {
+                    index.cells.filter { cell ->
+                        val r = kotlin.math.round(cell.south / grid).toInt()
+                        val c = kotlin.math.round(cell.west / grid).toInt()
+                        cellKey(r, c) in routeCoarse
+                    }
+                } else index.cellsFor(expanded)
+                for (cell in selected) {
+                    val cellFile = File(path, cell.file)
+                    if (!cellFile.canonicalPath.startsWith(rootPath)) continue
+                    val corridor = runCatching { CorridorFileCodec.decode(cellFile.readBytes()) }.getOrNull() ?: continue
+                    merge(corridor, filtered = routeGeometry.isNotEmpty())
+                }
+            } else {
+                val corridor = runCatching { CorridorFileCodec.decode(path.readBytes()) }.getOrNull() ?: continue
+                merge(corridor, filtered = false)
+            }
+        }
+        if (ways.isEmpty()) return@withContext null
+        OsmCorridor(ways.values.toList(), nodes.values.toList(), "offline_regions", restrictions.values.toList())
     }
 }

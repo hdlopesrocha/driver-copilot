@@ -20,6 +20,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -88,7 +90,18 @@ private fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRan
 
 @Composable
 private fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) }, modifier = modifier, singleLine = true)
+    // Keep a local draft while editing: settings are persisted asynchronously to DataStore, and a
+    // fully controlled field would drop/reorder fast keystrokes while waiting for flow round-trips.
+    var focused by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(value) }
+    LaunchedEffect(value) { if (!focused) draft = value }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it; onChange(it) },
+        label = { Text(label) },
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        singleLine = true,
+    )
 }
 
 @Composable
@@ -212,6 +225,7 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             Field("OpenTopoData base URL", settings.elevationBaseUrl, { v -> update { it.copy(elevationBaseUrl = v) } }, Modifier.fillMaxWidth())
             Field("Conjunto de elevação", settings.elevationDataset, { v -> update { it.copy(elevationDataset = v) } }, Modifier.fillMaxWidth())
             Field("Estilo MapLibre (URL)", settings.mapStyleUrl, { v -> update { it.copy(mapStyleUrl = v) } }, Modifier.fillMaxWidth())
+            Field("URL do pacote nacional (Portugal)", settings.nationalPackUrl, { v -> update { it.copy(nationalPackUrl = v) } }, Modifier.fillMaxWidth())
             Field("Open-Meteo base URL", settings.weatherBaseUrl, { v -> update { it.copy(weatherBaseUrl = v) } }, Modifier.fillMaxWidth())
             Text("Fonte de tiles para offline", style = MaterialTheme.typography.bodyLarge)
             ChipRow(listOf("openfreemap" to "OpenFreeMap (vetorial)", "custom_raster" to "Raster personalizada"), settings.tileSourceId) { v -> update { it.copy(tileSourceId = v) } }

@@ -33,6 +33,7 @@ data class AppSettings(
     val customTileAttribution: String = "",
     val customTileOfflineAllowed: Boolean = false,
     val autoUpdateRegionsOnWifi: Boolean = false,
+    val nationalPackUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/portugal-national-pack.zip",
     // Driving profile & voice
     val activeProfileId: String = BuiltInProfiles.NORMAL_ID,
     val voiceOutputEnabled: Boolean = true, // mutes audio output; announcements are still generated and logged

@@ -378,8 +378,8 @@ class NavigationSessionManager @Inject constructor(
         val now = container.time.nowMillis()
         // 1) Road attributes/hazards: prefer downloaded offline region data (local), else Overpass.
         val routeBox = BoundingBox.of(route.geometry).expand(500.0)
-        var corridor: OsmCorridor? = runCatching { container.offlineCorridorRepository.corridorForBoundingBox(routeBox) }.getOrNull()
-        if (corridor == null && settings.onlineServicesEnabled && isNetworkAvailable()) {
+        var corridor: OsmCorridor? = runCatching { container.offlineCorridorRepository.corridorForRoute(route.geometry, routeBox) }.getOrNull()
+        if (corridor == null && !_ui.value.offlineRouteUsed && settings.onlineServicesEnabled && isNetworkAvailable()) {
             val provider = OverpassCorridorProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
             corridor = withTimeoutOrNull(20_000L) { runCatching { provider.corridor(route.geometry, 35).getOrThrow() }.getOrNull() }
         }

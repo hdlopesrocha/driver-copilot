@@ -42,6 +42,7 @@ class SettingsRepository(context: Context) {
         val customTileAttribution = stringPreferencesKey("custom_tile_attribution")
         val customTileOfflineAllowed = booleanPreferencesKey("custom_tile_offline_allowed")
         val autoUpdateRegionsOnWifi = booleanPreferencesKey("auto_update_regions_wifi")
+        val nationalPackUrl = stringPreferencesKey("national_pack_url")
         val activeProfileId = stringPreferencesKey("active_profile_id")
         val voiceOutputEnabled = booleanPreferencesKey("voice_output_enabled")
         val activeVehicleId = stringPreferencesKey("active_vehicle_id")
@@ -98,6 +99,7 @@ class SettingsRepository(context: Context) {
             customTileAttribution = prefs[Keys.customTileAttribution] ?: d.customTileAttribution,
             customTileOfflineAllowed = prefs[Keys.customTileOfflineAllowed] ?: d.customTileOfflineAllowed,
             autoUpdateRegionsOnWifi = prefs[Keys.autoUpdateRegionsOnWifi] ?: d.autoUpdateRegionsOnWifi,
+            nationalPackUrl = prefs[Keys.nationalPackUrl] ?: d.nationalPackUrl,
             activeProfileId = prefs[Keys.activeProfileId] ?: d.activeProfileId,
             voiceOutputEnabled = prefs[Keys.voiceOutputEnabled] ?: d.voiceOutputEnabled,
             activeVehicleId = prefs[Keys.activeVehicleId] ?: d.activeVehicleId,
@@ -159,6 +161,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.customTileAttribution] = s.customTileAttribution
             prefs[Keys.customTileOfflineAllowed] = s.customTileOfflineAllowed
             prefs[Keys.autoUpdateRegionsOnWifi] = s.autoUpdateRegionsOnWifi
+            prefs[Keys.nationalPackUrl] = s.nationalPackUrl
             prefs[Keys.activeProfileId] = s.activeProfileId
             prefs[Keys.voiceOutputEnabled] = s.voiceOutputEnabled
             prefs[Keys.activeVehicleId] = s.activeVehicleId

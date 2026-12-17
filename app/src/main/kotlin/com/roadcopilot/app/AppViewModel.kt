@@ -336,9 +336,18 @@ class AppViewModel @Inject constructor(
     fun pauseRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.pauseRegion(regionId) } }
     fun resumeRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.resumeRegion(regionId) } }
     fun cancelRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.cancelRegion(regionId) } }
-    fun retryRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.retryRegion(regionId) } }
-    fun updateRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.updateRegion(regionId); toast("Atualização iniciada.") } }
+    fun retryRegion(regionId: String) { viewModelScope.launch { runCatching { container.offlineRegionManager.retryRegion(regionId) }.onFailure { toast(it.message ?: "Não foi possível reiniciar a descarga.") } } }
+    fun updateRegion(regionId: String) { viewModelScope.launch { runCatching { container.offlineRegionManager.updateRegion(regionId) }.onSuccess { toast("Atualização iniciada.") }.onFailure { toast(it.message ?: "Não foi possível atualizar a região.") } } }
     fun deleteRegion(regionId: String) { viewModelScope.launch { container.offlineRegionManager.deleteRegion(regionId); toast("Região eliminada.") } }
+    fun downloadNationalPack() {
+        viewModelScope.launch {
+            _regionBusy.value = true
+            container.offlineRegionManager.nationalPackManager.startDownload(settings.value.nationalPackUrl)
+                .onSuccess { toast("Descarga do pacote nacional (Portugal) iniciada.") }
+                .onFailure { toast(it.message ?: "Não foi possível iniciar a descarga do pacote nacional.") }
+            _regionBusy.value = false
+        }
+    }
     fun enqueueRegionAutoUpdates() { viewModelScope.launch { val n = container.offlineRegionManager.enqueueAutoUpdates(); toast(if (n > 0) "$n região(ões) em atualização." else "Nenhuma região desatualizada com atualização automática.") } }
 
     // ------------------------------------------------------------------ advanced intelligence actions

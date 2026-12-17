@@ -55,7 +55,10 @@ import com.roadcopilot.design.curveCategoryLabel
 import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.geo.GeoPoint
 import com.roadcopilot.geo.Polyline
+import com.roadcopilot.offlinemaps.NationalPackManifest
 import com.roadcopilot.vehicle.ParameterId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
@@ -71,6 +74,7 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -79,6 +83,7 @@ private const val SRC_CURVES = "rc-curves"
 private const val SRC_HAZARDS = "rc-hazards"
 private const val SRC_VEHICLE = "rc-vehicle"
 private const val SRC_DEST = "rc-dest"
+private const val DEFAULT_ONLINE_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
 
 private fun installOverlayLayers(style: Style) {
     val empty = FeatureCollection.fromFeatures(emptyArray<Feature>())
@@ -149,6 +154,15 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     val samples by vm.samples.collectAsStateWithLifecycle()
     val simulation by vm.simulationActive.collectAsStateWithLifecycle()
     val intelligenceLive by vm.intelligenceLive.collectAsStateWithLifecycle()
+    val offlineRegions by vm.offlineRegions.collectAsStateWithLifecycle()
+
+    val nationalRegion = offlineRegions.firstOrNull {
+        it.regionType == "NATIONAL" && it.downloadStatus == "COMPLETED" && it.mapDataStatus == "COMPLETED" && it.graphPath != null
+    }
+    val nationalDir = remember(nationalRegion?.graphPath) { nationalRegion?.graphPath?.let { File(it).parentFile } }
+    val nationalManifest = remember(nationalDir?.absolutePath) {
+        nationalDir?.let { dir -> runCatching { NationalPackManifest.parse(File(dir, "manifest.json").readText()) }.getOrNull() }
+    }
 
     var query by rememberSaveable { mutableStateOf("") }
     val mapView = remember { MapView(context) }
@@ -194,16 +208,46 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    val styleUrl = settings.mapStyleUrl.ifBlank { "https://tiles.openfreemap.org/styles/liberty" }
-    LaunchedEffect(mapRef, styleUrl) {
+    val onlineStyleUrl = settings.mapStyleUrl.ifBlank { DEFAULT_ONLINE_STYLE_URL }
+    val useLocalBasemap = nationalManifest != null && nationalDir != null &&
+        (settings.mapStyleUrl.isBlank() || settings.mapStyleUrl == DEFAULT_ONLINE_STYLE_URL)
+    LaunchedEffect(mapRef, onlineStyleUrl, useLocalBasemap, nationalDir?.absolutePath, nationalManifest?.version) {
         val map = mapRef ?: return@LaunchedEffect
         styleLoaded = false; mapError = false
-        runCatching {
-            map.setStyle(Style.Builder().fromUri(styleUrl)) { style ->
-                runCatching { installOverlayLayers(style) }.onFailure { mapError = true }
-                styleLoaded = true
+        if (useLocalBasemap && nationalDir != null && nationalManifest != null) {
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching { File(nationalDir, nationalManifest.basemapStyle).readText() }
             }
-        }.onFailure { mapError = true }
+            prepared.onSuccess { styleText ->
+                runCatching {
+                    map.setStyle(Style.Builder().fromJson(styleText)) { style ->
+                        runCatching { installOverlayLayers(style) }.onFailure { mapError = true }
+                        styleLoaded = true
+                    }
+                }.onFailure { mapError = true }
+            }.onFailure { mapError = true }
+        } else {
+            runCatching {
+                map.setStyle(Style.Builder().fromUri(onlineStyleUrl)) { style ->
+                    runCatching { installOverlayLayers(style) }.onFailure { mapError = true }
+                    styleLoaded = true
+                }
+            }.onFailure { mapError = true }
+        }
+    }
+
+    var localFocusVersion by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(styleLoaded, useLocalBasemap, nationalManifest?.version) {
+        if (!styleLoaded || !useLocalBasemap || nationalManifest == null) return@LaunchedEffect
+        if (localFocusVersion == nationalManifest.version) return@LaunchedEffect
+        localFocusVersion = nationalManifest.version
+        val map = mapRef ?: return@LaunchedEffect
+        val last = runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
+        val hasRoute = navUi.route != null || navUi.plannedRoutes.isNotEmpty()
+        if (last == null && !hasRoute) {
+            val box = nationalManifest.focus ?: nationalManifest.bounds
+            runCatching { map.moveCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(box.north, box.east, box.south, box.west), 40)) }
+        }
     }
 
     // Overlay sources update.
@@ -418,7 +462,10 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                 }
             }
             Box(modifier = Modifier.weight(1f))
-            AttributionFooter("© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa: MapLibre" + if (styleLoaded) "" else " (base indisponível)")
+            AttributionFooter(
+                if (useLocalBasemap) "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa base offline: pacote nacional (Natural Earth + OSM)"
+                else "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa: MapLibre" + if (styleLoaded) "" else " (base indisponível)",
+            )
         }
     }
 }
