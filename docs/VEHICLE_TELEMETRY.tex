@@ -1,0 +1,27 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Vehicle Telemetry}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Telemetry model}
+\code{TelemetrySample(parameter, value, unit, source, timestampMillis, status, estimated, confidence, refreshIntervalMs, raw)}. Status values: AVAILABLE, UNSUPPORTED, DISCONNECTED, STALE, INVALID. Sources: OBD\_II, GPS, IMU, ESTIMATED, SIMULATION, VEHICLE\_PROFILE. Derived values are always marked \code{estimated = true}; simulation is always SIMULATION. The UI shows badges for stale/disconnected/unsupported/invalid/estimated/simulated data.
+\section{Repository}
+\code{TelemetryRepository} merges gateway samples (marking DISCONNECTED on loss), marks AVAILABLE OBD samples STALE after three refresh intervals without updates, and relays flows to the UI through \code{AppContainer}. Persistence is batched every 4\,s, throttled to at most one stored row per parameter per second, skipping estimates; retention (default 7 days) deletes older rows.
+\section{Speed source management}
+\code{SpeedSourceManager} keeps GPS and OBD speeds separate. Readings older than 3\,s are stale. Preferred source is user-configurable (OBD or GPS). Whenever the preferred source is unavailable, the other is used and \code{fallbackReason} is reported explicitly; when neither is fresh the active source is NONE with no speed. When both are fresh, a discrepancy is flagged if $|\Delta v| > \max(5\,\mathrm{km/h}, 10\% )$; both values and the active source remain visible, and the dashboard shows a warning. The app never silently substitutes one source for the other.
+\section{Fuel estimates}
+\code{FuelEconomyCalculator}: fuel rate from fuel-rate PID 0x5E when available, otherwise MAF/AFR/$\rho$ with petrol 14.7 / 745\,g/L or diesel 14.5 / 832\,g/L (LPG 15.5 / 510\,g/L). Instantaneous consumption $= \mathrm{L/h} / \mathrm{km/h} \times 100$ only above 5\,km/h. Trip accumulator integrates fuel and distance; average consumption, estimated range (fuel level, configured tank capacity, average consumption) and cost (configured price) are ESTIMATED samples. Missing tank capacity, average consumption or fuel rate leaves estimates unavailable. Units L/100\,km, km/L, MPG (US/UK) convert exactly; temperature and tire-pressure units are configurable.
+\section{Dynamics}
+Longitudinal acceleration is the low-pass filtered derivative of active speed (clamped to $\pm10\,\mathrm{m/s^2}$); lateral acceleration is $|v\cdot\omega|$ from the gyroscope yaw rate when provided. Both are ESTIMATED samples. GPS accuracy is not yet exposed in the telemetry sample model to the dashboard, which shows ``—'' for GPS accuracy (limitation).
+\section{Test results}
+Fuel, unit, speed-source and telemetry-driven health tests pass (in \code{core:vehicle} and \code{vehicle-health}); Android repository flows and Room persistence are verified by compilation and code review but not by instrumented tests.
+\section{Limitations}
+Ambient temperature, battery state of charge, TPMS and other extension parameters appear only if a gateway publishes them (the mock publishes a subset). Telemetry history aggregation into hourly summaries is not implemented; raw samples are only retention-pruned. GPS accuracy display is a known UI gap.
+
+\end{document}

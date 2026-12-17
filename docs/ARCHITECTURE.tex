@@ -1,0 +1,31 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Road Copilot --- Architecture}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Modules}
+The project contains 26 Gradle modules. Pure Kotlin/JVM modules have no Android dependency and are unit-tested without a device: \code{core:geo}, \code{curve-analysis}, \code{hazard-analysis}, \code{driving-profile}, \code{core:vehicle}, \code{gear-advisor}, \code{road-analysis}, \code{core:network}, \code{routing}, \code{driving-copilot}, \code{navigation}, \code{trip-analytics}, \code{offline-router}. Android modules: \code{core}, \code{core:database} (Room/KSP), \code{core:location}, \code{core:audio}, \code{tts}, \code{obd}, \code{telemetry}, \code{vehicle-health}, \code{offline-maps} (MapLibre offline packs + WorkManager), \code{design-system} (Compose Material 3), \code{android-auto} (Car App Library 1.7.0), \code{settings} (DataStore) and \code{app}.
+\section{Dependency rules}
+Algorithm modules do not import Android classes. Hilt is applied only in \code{app}; libraries expose constructors and interfaces. \code{app/AppContainer} (Hilt singleton) wires the pure engines to Android infrastructure and owns the speech-output loop and profile/vehicle repositories. \code{NavigationSessionManager} (Hilt singleton) orchestrates planning, analysis, tracking, the copilot, gear advice, trip recording, Android Auto bridging and the foreground service.
+\section{Threading and concurrency}
+Coroutines and Flow are used throughout. Room and network calls run off the main thread. The announcement speaker loop consumes the copilot priority queue on \code{Dispatchers.Default}; the MapLibre pack downloader uses suspend callbacks. The foreground service \code{NavigationService} keeps navigation and GPS alive with the screen off. Telemetry writes are batched in \code{TelemetryRepository} (flush every 4 s, throttled to one persisted row per parameter per second).
+\section{External providers}
+Routing: OSRM (default) and Valhalla behind \code{RoutingProvider}, plus \code{OfflineRoutingProvider}. Search: Nominatim, explicit user submission only (no autocomplete). Corridor: Overpass (\code{around} polyline or bounding box). Elevation: OpenTopoData-compatible client. Tiles: MapLibre style URL (OpenFreeMap default). All endpoints are configurable; a unique User-Agent \code{RoadCopilot/1.0 (Android; com.roadcopilot.app)} is sent; request limits are enforced with \code{RateLimiter} (1.1 s minimum interval).
+\section{Key implementation decisions}
+\begin{itemize}
+\item Analysis is deterministic and cached (\code{CachedRouteAnalyzer}, SHA-256 key over geometry, steps, corridor, elevation and configuration).
+\item Route snapshots (geometry, steps, OSM corridor gzip JSON, elevation samples) are persisted locally so saved routes are re-analysed and navigated fully offline.
+\item Offline routing uses an on-device A* engine over a binary road graph with SHA-256 checksum (\code{offline-router}); compiled Valhalla is not bundled (see OFFLINE\_MAP\_MANAGEMENT).
+\item Voice scheduling is pure and testable (\code{CopilotEngine}); Android TTS is a replaceable \code{SpeechSynthesizer}.
+\item Driving profiles are a central configuration model (\code{driving-profile}); no profile-specific branches live in the copilot, gear advisor or analytics.
+\end{itemize}
+\section{Verified build status}
+All unit tests pass (168 tests, 0 failures) and both \code{assembleDebug} and \code{assembleRelease} succeed in this environment. Instrumented tests, real Bluetooth OBD hardware and a physical Android Auto head unit were not available and remain manual verification steps.
+
+\end{document}

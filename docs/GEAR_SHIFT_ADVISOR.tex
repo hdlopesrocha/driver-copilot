@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Intelligent Gear Shift Advisor}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Architecture}
+\code{gear-advisor} is a pure module (depends on \code{core:vehicle}, \code{curve-analysis}, \code{driving-profile}). \code{GearShiftAdvisor.evaluate(operating, roadContext, vehicle, profile)} returns a stabilized \code{GearAdvisorResult}; the app feeds it from real OBD or clearly-labelled simulation telemetry and the road analysis context, persists recommendations/shift events, and sends voice text to the copilot at informational priority with cooldowns.
+\section{Operating plan}
+From the vehicle configuration and the active profile: target band is the vehicle's recommended range shifted by \code{rpmTargetOffsetFraction}$\times(\text{maxRpm}-\text{idle})\times0.5$ (custom preferred RPM overrides possible), clamped to [idle+300, 0.70 maxRpm] and [low+400, 0.82 maxRpm]. Upshift threshold $=$ high $\times(0.95-0.12(s-1))/\max(0.7, 1+0.35(e_{up}-1))$ clamped to [low+0.4(high-low), 0.80 maxRpm]; downshift threshold $=$ low $\times(1-0.10(s-1))(0.9+0.15 e_{down})$; lug limit $=\max(\text{idle}+200, 0.62\,low)$; downshift ceiling $=0.88\,maxRpm$; safe maximum $=maxRpm$ (hard limiter). Higher sensitivity/upshift eagerness lowers the upshift threshold; higher downshift eagerness raises the downshift threshold. Smooth shifts earlier, Dynamic holds gears longer, Defensive prepares lower gears earlier.
+\section{Validity checks}
+No recommendation without fresh RPM from OBD/simulation, valid speed source and known situation: invalid RPM/speed, telemetry unavailable/stale, gear unknown (manual without gear signal), neutral/reverse, gear beyond configured count, and implausible gear vs RPM/speed (ratios known, difference $>40\%$) produce NO\_RECOMMENDATION with reasons. The app resolves unobservable manual gear either from validated extensions or driver-selected gear (GearSource.DRIVER\_SELECTED).
+\section{Decisions}
+\begin{itemize}
+\item Inside a demanding curve (MODERATE or above): MAINTAIN / ``in\_curve\_hold'', no voice, no shift mid-corner.
+\item Curve approach (within $\mathrm{clamp}(7v\cdot f_{lead}, 140, 380)$\,m): for MODERATE+ curves, consider a safe downshift one gear with reason \code{curve_prepare} (voice ``Prepare a X mudança antes da curva.''), or if unsafe/overspeeding, ``curve\_reduce\_speed\_first'' (``Reduza a velocidade e selecione uma mudança adequada antes da curva.''). The advisory curve speed uses \code{ConservativeSpeedAdvisory} only to decide whether speed is excessive.
+\item Downhill (current gradient $\le -3\%$ or upcoming steep descent): if engine braking advice is enabled, not already at high RPM, one-gear downshift with predicted RPM $\le$ ceiling; messages mention engine braking and that it does not replace brakes; never neutral. If unsafe: ``downhill\_reduce\_speed''; if already low gear/high RPM: ``downhill\_maintain\_gear''.
+\item Uphill (gradient $\ge +2\%$ or ahead): at low RPM under load, safe downshift (``uphill\_keep\_power''); in band under load, hold gear (``uphill\_keep\_gear'', voice). Upshifts are suppressed on climbs under load unless RPM is high enough.
+\item Normal upshift: RPM $\ge$ upshift threshold, moderate load/throttle and acceleration; predicted RPM after shift (when ratios known) must stay above lug margin; with unknown ratios, load/throttle limits are stricter and confidence drops (0.58 vs 0.90). Top gear holds. Voice text adapts: Smooth adds an economy hint; Dynamic speaks RPM; Defensive/Smooth/ Normal use direct wording.
+\item Normal downshift: only under load at low RPM or lugging; never merely because the car is slowing (coasting yields MAINTAIN).
+\item Predicted RPM: $n'=n\cdot r_{target}/r_{current}$ using gear ratio $\times$ final drive; downshifts are rejected if $n'>0.88\,maxRpm$ (or if unknown ratios and $1.7n >$ ceiling, a conservative bound). Upshifts predicted below lug margin are rejected (``upshift\_would\_lug'').
+\end{itemize}
+\section{Transmissions}
+Manual and dual-clutch (with reliable gear) receive explicit shift suggestions/MAINTAIN. Automatic and CVT receive advice only (lugging, high RPM with light load, uphill/downhill hold) and never gear commands. Hybrid in electric mode and all electric vehicles never receive shift suggestions: EV advice covers low battery, regenerative braking on descents and smooth driving. The system never commands any transmission.
+\section{Hysteresis, cooldown, voice}
+A recommendation must persist for \code{minPersistenceEvaluations} consecutive evaluations (default 2). Changing a shift suggestion obeys a cooldown (default 4\,s; profile-specific 3--5\,s); non-shift outcomes replace a stale shift suggestion immediately after persistence. Voice output is throttled by a 12\,s+ cooldown per reason/gear and suppressed if disabled in the profile. Results are persisted as \code{gear_recommendations}; observed gear changes produce \code{gear_shift_events} linked to a matching recommendation. The 3D gear widget shows current gear, RPM, suggested gear, predicted RPM, confidence, reason, source/simulation badges and manual gear override controls.
+\section{Tests and limitations}
+25 gear-advisor tests pass covering plan thresholds, predicted RPM mathematics, upshift/downshift cases, uphill/downhill, unsafe downshift rejection, curve approach/inside-curve, overspeed, incorrect gear detection, missing ratios, automatic/CVT/DCT, EV/hybrid, persistence/cooldown/jitter, voice suppression and safety invariants. Limitations: torque curve and engine-specific shift maps are data-model features but no manufacturer map database is bundled; without ratios predictions are qualitative with lower confidence; automatic gear suggestions are advisory only; driver-selected gear accuracy is the user's responsibility; simulated OBD gear is labelled SIMULATION.
+
+\end{document}

@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{OBD-II Integration}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Architecture}
+\code{core:vehicle} contains pure protocol logic: PID registry, ELM327 ASCII parser, \code{Elm327Client}, DTC codec, polling scheduler and unit conversions. \code{obd} adds Android Bluetooth transports, device discovery, \code{RealObdGateway} and the development \code{MockObdGateway}. All gateways implement \code{ObdGateway} (connection status, adapter info, supported parameters, latest samples, connect/disconnect, DTC read/clear, readiness).
+\section{Transports}
+\begin{itemize}
+\item Bluetooth Classic SPP (RFCOMM UUID \code{00001101-0000-1000-8000-00805F9B34FB}) with socket streams and timeouts.
+\item Bluetooth LE GATT: scans services, prefers known ELM327/NUS write and notify UUIDs, falls back to the first writable and first notifying characteristic, enables notifications via CCCD, chunks writes to 20 bytes and forwards notifications through a channel.
+\item Discovery lists bonded Classic devices and performs a timed BLE scan (5--6\,s). Runtime permissions BLUETOOTH\_CONNECT and BLUETOOTH\_SCAN are requested by the UI; SecurityExceptions are surfaced as permission errors or empty device lists.
+\end{itemize}
+\section{ELM327 initialization and parser}
+Initialization sends ATZ, ATE0, ATL0, ATS1, ATH1, ATSP0, reads ATI, ATDPN and ATRV, and discovers supported PIDs from bitmasks 0100/0120/0140/0160. The parser handles headerless responses, concatenated hex, 11-bit and 29-bit CAN single and multi-frame ISO-TP responses, legacy 3-byte headers with checksum, adapter notices and error strings (NO DATA, UNABLE TO CONNECT, BUS INIT ERROR, CAN ERROR, STOPPED, ?, TIMEOUT, adapter errors). Unsupported/invalid/out-of-range values are reported as such; no value is invented.
+\section{Mode 01 parameters}
+Standard SAE J1979 formulas are implemented for 33 parameters: engine load, coolant temperature, short/long-term fuel trim, intake manifold pressure, RPM, speed, timing advance, intake air temperature, MAF, throttle position, run time, distance with MIL, fuel level, barometric pressure, catalyst temperature, module voltage, absolute load, commanded equivalence ratio, relative throttle, accelerator pedals D/E/F, fuel rail pressures, hybrid battery life, oil temperature, engine fuel rate, driver demand torque, actual engine torque, engine reference torque. Each definition has a validation range (e.g. RPM 0--12\,000, speed 0--300\,km/h, voltage 0--40\,V).
+\section{DTCs and readiness}
+Modes 03/07/0A are parsed for CAN (count byte) and legacy (no count byte) frames; two-byte DTC encoding P/C/B/U is decoded and encoded in tests; empty 0000 slots are skipped. Mode 04 clears codes and returns success only on a positive response. Mode 01 PID 01 decodes MIL, confirmed DTC count, compression/spark flag, continuous and non-continuous monitor support and readiness. NO DATA on DTC reads is treated as no codes on vehicles that behave that way.
+\section{Polling and reconnection}
+\code{PollingScheduler} polls only supported parameters, each with its own refresh interval (RPM/speed 200\,ms, temperatures 3\,s, etc.), most overdue first with priority tie-breaks. Measured bus latency scales intervals up to 6$\times$ (minimum interval 60\,ms). After two NO DATA responses a parameter is marked UNSUPPORTED and removed from polling; malformed responses mark the sample INVALID. Four consecutive adapter errors raise a connection loss, and \code{RealObdGateway} reconnects with exponential backoff (1, 2, 4, 8, 15\,s). Connection events are stored in \code{obd_connection_events}.
+\section{Developer mock}
+\code{MockObdGateway} simulates an ELM327 adapter and a manual petrol vehicle (speed target eases, 6-speed ratios, RPM from speed/gear, load/throttle from acceleration, coolant warm-up, fuel level, fuel rate, MAF, trims, gear). Samples carry \code{TelemetrySource.SIMULATION}, \code{AdapterInfo.isSimulated = true}; the UI displays SIMULAÇÃO badges. It is enabled only when developer mode and mock OBD are both on. Mock DTCs (P0133, P0420 stored; P0300 pending) exist for testing the health UI.
+\section{Limitations}
+Manufacturer-specific parameters (transmission temperature, true gear, oil pressure, TPMS, ABS/ESP, battery SoC, EV data) require validated extensions; the extension model exists (\code{ExtensionParameter}) but no make-specific decoding is shipped, so these remain unavailable. Some ELM327 clones ignore commands or return unstable data; BLE read latency is engine-dependent. BLUETOOTH\_SCAN is declared with neverForLocation.
+\section{Test results}
+19 vehicle-protocol tests pass with a fake transport: all PID formulas, support-bitmask decoding, headerless/CAN/legacy/multi-frame parsing, error classification, adapter initialisation and discovery, values/NO DATA/malformed/out-of-range queries, DTC read/clear, readiness decoding, DTC knowledge base, fuel and unit conversions, speed-source fallback/discrepancy, and scheduler ordering/adaptation. Real adapter/vehicle testing was not possible in this environment.
+
+\end{document}

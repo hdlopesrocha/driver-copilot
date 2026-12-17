@@ -1,0 +1,260 @@
+# Road Copilot — Implementation Progress
+
+Last updated: 17 December 2026
+
+This is the living record of what was actually implemented, verified and what remains. It is
+deliberately conservative: a feature is only marked complete when real code exists and was compiled;
+"verified" additionally requires an executed test or build check.
+
+## Verification summary (this environment)
+
+| Check | Result |
+|---|---|
+| Repository inspection | Empty directory before start (no existing code). Clean multi-module project created. |
+| Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
+| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 196 unique tests, 0 failures, 0 skipped** (27 test classes; measured from XML reports). |
+| `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
+| `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
+| APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
+| LaTeX documentation | 18 documents compile with `pdflatex` (0 errors), including `ADVANCED_INTELLIGENCE.tex`. |
+| Emulator/device run | **Not performed** (no instrumentation/emulator run in this environment). |
+| Real OBD adapter / vehicle | **Not performed** (no hardware). |
+| Android Auto head unit / Desktop Head Unit | **Not performed** (no hardware/DHU). |
+| Live network providers | **Not exercised live**; parsers tested with fixtures and fake HTTP client. |
+
+## Phases
+
+### Phase 0 — Repository inspection and specification — COMPLETE (documentation verified)
+- Inspected empty repository and environment; researched current Android for Cars App Library
+  navigation requirements (NavigationTemplate, NavigationManager, permissions), OSM tile policy,
+  Nominatim policy, OSRM/Valhalla demo constraints, OpenFreeMap offline terms (≤3,000 tiles / 50 MB,
+  ≤4 parallel requests, identifying User-Agent).
+- Wrote `docs/ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope sections for offline maps, gear
+  advisor, driving profiles) and 16 subsystem documents; all compile to PDF.
+
+### Phase 1 — Android foundation — COMPLETE (build verified; UI not instrumented)
+- 26 Gradle modules, version catalog, wrapper (`gradlew`).
+- Compose Material 3 design system with light/dark/high-contrast night themes, speed gauge, tiles,
+  badges (`design-system`).
+- Hilt in `app` (`AppModule`, `RoadCopilotApp`), 8-section drawer UI (Navegação, Painel, Road Copilot,
+  Veículo, Viagens, Saúde, Mapas offline, Definições), safety notice dialog.
+- Room database version 3 with 23 entities, real `MIGRATION_1_2` (adds `trips.notes`) and
+  `MIGRATION_2_3` (new tables/columns for profiles, gear, offline tasks, extended trips/telemetry).
+- DataStore settings repository with configurable endpoints, tile sources, units, vehicle, dashboard,
+  retention, developer/simulation flags; sanitization disables simulation when developer mode is off.
+
+### Phase 2 — Mapping and navigation — IMPLEMENTED (unit tests + build verified; live UI/device not run)
+- MapLibre Native 11.13.5 map in the phone Navigation screen: configurable style URL (OpenFreeMap
+  default), route line, curve/hazard debug overlays, destination and vehicle markers, camera follow,
+  long-press destination selection, attribution retained.
+- Nominatim explicit search (no autocomplete, rate-limited 1.1 s, caching absent), OSRM and Valhalla
+  providers with localization, alternatives, avoid flags (OSRM `exclude` fallback reported honestly).
+- `MapMatcher` (accuracy/heading/continuity cost, window, off-route hysteresis, dead reckoning) and
+  `RouteTracker` (maneuvers, road names, arrival) — 8 tests.
+- Route planning (offline-first when graphs exist, online/offline fallback), route recalculation on
+  deviation, route preview with alternatives, route snapshot storage, foreground `NavigationService`.
+- Permission prompts for location/notifications (dashboard/navigation) and Bluetooth (settings).
+
+### Phase 3 — Road geometry engine — COMPLETE (unit tested)
+- `core:geo`: geodesy, tangent plane, resampling, Savitzky–Golay smoothing, spatial grid, tile math,
+  corridor helpers, location fix model.
+- `curve-analysis`: curvature (heading derivative + Menger cross-check), segmentation, five
+  categories, boundary/context modifiers, shapes (hairpin, tightening, opening, compound), sequences
+  and relationships. 21 tests.
+
+### Phase 4 — Hazard analysis — COMPLETE (unit tested)
+- `hazard-analysis`: OSM tag attributes/hazards (ways + nodes), geometry hazards, elevation profile
+  analysis (gradient, steep, abrupt, mountain, descent-before-sharp-curve), dedup with provenance.
+- `road-analysis`: corridor matching with spatial index and parallel-road rejection, curve context
+  re-evaluation, hazard offsets, maneuvers, data quality, SHA-256 analysis cache. 5 tests.
+
+### Phase 5 — Predictive voice copilot — COMPLETE (unit/integration tested; Android TTS not device-tested)
+- `driving-copilot`: dynamic lead distances, 5-category stage plans for MINIMAL/NORMAL/DETAILED,
+  catch-up guarantee, jitter-safe dedup, sequence summary/sentences/completion, hazard batching and
+  merging, interval wording, repeat, priority queue with obsolete pruning and generation purge,
+  maneuver announcements, gear/external enqueue, snapshot. PT-PT and English messages.
+- `tts`: Android TextToSpeech speaker with language/voice selection, speech rate, audio focus,
+  interruption/timeout handling, language availability reporting; `core:audio` focus manager.
+- `AppContainer` speech loop logs every utterance (SPOKEN / SUPPRESSED / INTERRUPTED / FAILED) and
+  respects global voice mute while still generating announcements.
+- Mandatory acceptance test `everyCurveOnSimulatedRouteIsAnnouncedForEveryBuiltInProfile` passes for
+  all four built-in profiles; real-route integration test in `OfflineJourneyIntegrationTest`.
+
+### Phase 6 — OBD, telemetry — COMPLETE at protocol/unit level (hardware not tested)
+- `core:vehicle`: 33 Mode 01 PIDs with validation, supported-PID bitmasks, ELM327 parser (CAN,
+  ISO-TP multi-frame, legacy, errors), client with timeouts/retries, DTC codec, monitor status,
+  DTC knowledge base (24 bilingual codes + generic fallback), units/fuel, speed source manager,
+  polling scheduler. 19 tests.
+- `obd`: Bluetooth Classic SPP, BLE GATT auto-discovery transport, device discovery, real gateway
+  with init/discovery/polling/unsupported marking/reconnect backoff, mock gateway (speed, 6-speed
+  model, telemetry, mock DTCs) clearly flagged SIMULATION.
+- `telemetry`: repository merging samples, staleness, disconnect handling, speed source state,
+  derived consumption/average/range/accelerations (estimated), batched Room persistence.
+- Fuel/dynamics/units integrated in Vehicle dashboard tabs.
+
+### Phase 7 — Vehicle dashboard — IMPLEMENTED (build verified; UI not instrumented)
+- Driving tab with speed/limit, coolant, oil, load, throttle, gear, battery, fuel, consumption,
+  range, trip distance/time, gear advisor widget; Engine tab; Fuel tab with price/unit explanation;
+  Performance tab; Tires tab with explicit "not available via generic OBD-II" messaging.
+- Configurable dashboard widget order on the main dashboard (settings string + fallback merge of
+  speed/limit).
+- **Known gap:** GPS accuracy tile shows "—" because accuracy is not carried in telemetry/UI state.
+
+### Phase 8 — Vehicle health and diagnostics — COMPLETE (monitor unit tested; DB flows not instrumented)
+- `vehicle-health`: `HealthMonitor` (sustained readings, hysteresis, non-definitive wording, estimate
+  rejection, voltage/oil/coolant/trim/load rules), `VehicleHealthManager` (diagnostics sessions,
+  codes history, explanations, confirmed clearing, alerts, maintenance notes, connection history,
+  urgent alert stream to voice). 3 tests.
+- UI: DTC cards with expandable explanations, readiness monitors, sessions, code history, health
+  alerts, maintenance notes, vehicle/profile editor with validation, OBD connect/disconnect and
+  diagnostics.
+- **Known gaps:** per-vehicle threshold overrides exist in the schema (`thresholdsJson`) but are not
+  editable in UI; maintenance notes list is not displayed (only added/stored).
+
+### Phase 9 — Driving analytics — COMPLETE (unit tested; persistence flows not instrumented)
+- `trip-analytics`: event detector (normal vs harsh braking/acceleration, informational cornering,
+  sustained overspeed, high load, high coolant), curve analytics (entry/exit/min speed, lateral
+  acceleration, braking before entry, acceleration after exit, duration, warning delivered),
+  `TripRecorder` (distance from positions or speed, moving time, speed distribution, fuel from fuel
+  rate, elevation gain/loss with 0.5 m gate, RPM/high-RPM time, gear changes, recommendations,
+  profile segments, simplified track), reports, JSON/CSV export, profile comparison with sample-size
+  caveats. 6 tests.
+- UI: trips list, detail report, schematic track map, speed distribution bars, curve records, event
+  list, comparison with previous trip, profile comparison table with caveats.
+- **Known gaps:** in-progress trips are persisted only at finish (process death loses the active trip);
+  trip retention cleanup and events-from-live navigation counters are not scheduled/displayed live
+  beyond the trip report; export UI exports a summary JSON of trips (full per-event export helpers
+  exist in `TripExporter` for reports).
+
+### Phase 10 — Android Auto — IMPLEMENTED and manifest-verified (not run on head unit)
+- `android-auto` with Car App Library 1.7.0 (`app` + `app-projected`): `RoadCopilotCarAppService`,
+  session, `RoadCopilotNavigationScreen` using `NavigationTemplate`, `SurfaceCallback` drawing,
+  `NavigationManager` navigationStarted/Ended/updateTrip, `NavigationManagerCallback.onStopNavigation`,
+  in-context `Alert` for approaching high-severity hazards, `CarNavigationBridge` state.
+- `NavSurfaceRenderer`: schematic map from real route geometry, curve/hazard/destination/vehicle
+  markers, speed with source, limit, instruction, next curve/hazard, ETA/profile, attribution,
+  dark/light handling, visible-area insets. Unit tests for projection geometry and bridge.
+- **Known gaps:** schematic canvas instead of tiles; vehicle data on car limited (no RPM/coolant/fuel
+  widgets); `HostValidator.ALLOW_ALL_HOSTS_VALIDATOR` for development; real DHU/head-unit test not
+  performed.
+
+### Phase 11 — Offline operation — IMPLEMENTED (routing/codec unit tested; live downloads/packs not run)
+- `offline-router`: OSM corridor → car graph builder (filtering, speeds, oneway, roundabout, access,
+  POIs, turn restrictions), A* router with state (node, incoming way), alternatives, snapping,
+  localized instructions, graph merging, binary codec with magic/version/SHA-256. 9 tests.
+- `offline-maps`: `TileSource` policy model (OpenFreeMap limits enforced; custom raster opt-in;
+  OSM tile servers never used), `OfflineRegionManager` (planning, tile/road size estimates, storage
+  check, duplicate prevention, create/pause/resume/cancel/retry/update/delete, auto-update enqueue,
+  outdated check), `OfflineEngine` + `OfflineRegionWorker` (WorkManager) pipeline: Overpass
+  bbox/corridor download → gzip JSON atomic write → graph build + checksum verify → optional
+  MapLibre offline pack with byte/tile budget → finalisation, 3 tests (codec, policy, helpers).
+- Saved route snapshots: geometry, steps, OSM corridor, elevation → local re-analysis and offline
+  navigation; offline corridor repository feeds analysis for offline-calculated routes. Offline
+  journey integration test passes.
+- **Known gaps / limitations:** no offline elevation for new offline routes; offline routing is car
+  only, single destination, no waypoints; rectangle road regions limited to 1,500 km² (whole-country
+  downloads impractical via public Overpass); no true incremental tile updates (update replaces data);
+  MapLibre pack downloader and Overpass bbox/around downloads not exercised against live services.
+
+### Phase 12 — Final optimization and release — PARTIAL
+- Debug and release (unsigned, unminified) builds succeed; tests pass; documentation written.
+- Debug APK ~70 MB, release ~62 MB. R8/resource shrinking disabled; ABI splits not done.
+- No CPU/memory/battery profiling, baseline profiles, long-duration driving sessions, or lifecycle
+  stress tests were run. Real hardware validation is outstanding (see below).
+
+### Phase 13 — Advanced intelligence layer (11 systems) — IMPLEMENTED (unit tests + builds verified; UI/device not run)
+- New pure-JVM Gradle module `:intelligence` (no Android dependency) implementing: `ConfidenceEngine`,
+  `PredictiveRoadIntelligence`, `EnvironmentalHazardEngine`, `PredictiveContextEngine`,
+  `DriverBehaviourLearning`, `VehicleLearning`, `PredictiveDiagnosticsEngine`, `IntelligentRoutePlanner`,
+  `RoadIntelligenceMemory`, `ReplayRecorder`/`ReplayPlaybackController`/`ReplayCodec` and
+  `CoDriverSimulatorEngine`; 23 new tests in 3 test classes pass.
+- `core:network`: `OpenMeteoWeatherProvider` (keyless, configurable endpoint, defensive JSON parser,
+  deterministic warnings), `weatherBaseUrl` endpoint; 4 new parser/fixture tests pass.
+- `gear-advisor`: optional learned-hint provider blends a safe-clamped adaptive upshift point into
+  `GearShiftAdvisor.planFor` only when no explicit user RPM band is set; 3 new tests pass (28 total).
+- Room schema v4: new entities `driver_learning`, `trip_learning_contributions`,
+  `vehicle_calibrations`, `weather_cache`, `road_memory_features`, `road_memory_segments`,
+  `trip_replays`, `trip_replay_frames`, `predictive_risks`; `trips.excludedFromLearning`;
+  `IntelligenceDao`; explicit `MIGRATION_3_4`; version 4.
+- Settings: `learningEnabled`, `weatherEnabled`, `weatherBaseUrl`, `weatherCacheMinutes` with UI in
+  Settings and weather-cache history in the intelligence screen.
+- App: `WeatherRepository` (Room cache, freshness/staleness/offline fallback, retry backoff),
+  `IntelligenceManager` (engines, persistence, learning contributions/rebuild, calibration, memory,
+  risks, weather, replay, simulator), `AppContainer` wiring, per-tick integration in
+  `NavigationSessionManager` (predictive look-ahead/context/confidence, environmental hazards,
+  memory suggestions, replay frames/markers, learning tick, vehicle calibration, diagnostics,
+  auditioned voice via `CopilotEngine.enqueueExternal`, trip-finish learning contribution/replay/memory/
+  calibration/risk finalisation), route ranking in `planRoute`, 3D replay + exclude toggle in Trips,
+  route scores/live predictions in Navigation, new drawer section `Inteligência` with six tabs.
+- `docs/ADVANCED_INTELLIGENCE.tex` documents scope, algorithms, data model, integration, tests and
+  limitations; README/status/testing docs updated. User request was truncated after the title of
+  section 4; systems 4–11 were implemented from their listed titles with documented assumptions.
+- Not verified automatically: Compose UI interaction/rendering, Room migration 3→4 execution, live
+  Open-Meteo calls, long-trip performance, TTS with new optional announcements, hardware.
+
+## Extended scope status
+
+### Offline map manager (spec 31) — implemented as above with limitations
+Region selection by radius, searched place or route corridor; plan preview (tiles, zoom reduction,
+estimated size, storage, warnings); download queue with WorkManager; pause/resume/cancel/retry;
+update; delete; integrity verification; freshness (90 days); duplicate prevention; auto-update
+enqueue; POIs; routing graph; corridor packages; offline analysis and routing; clear UI badges for
+missing online data. Not implemented: whole-country/single-country packages beyond area cap,
+pre-downloaded elevation grids, true delta updates, offline base map for arbitrary regions without
+a downloaded pack.
+
+### Gear shift advisor (spec 32) — implemented (25 tests)
+Vehicle-specific operating plan, torque/ratio predictions, overspeed rejection (88% max RPM ceiling,
+1.7× conservative bound when ratios unknown), uphill/downhill/engine-braking/curve logic, automatic/
+CVT advice, DCT sequential, EV/hybrid no-shift advice, plausibility checks, persistence/cooldown,
+voice output, dashboard widget, recommendation and shift-event persistence. Not implemented:
+manufacturer-specific shift maps/torque databases, user editing of torque curve points in UI
+(schema supports it), CVT-specific ratio modelling.
+
+### Driving profiles (spec 33–36) — implemented (7 profile tests + copilot integration tests)
+Built-ins Smooth/Defensive/Normal/Dynamic, custom profiles (create by duplicate, rename via save,
+reset, delete; built-ins protected), sanitizer bounds, central engine resolving copilot policy,
+persistence in Room + active id in DataStore, switching during navigation without losing progress or
+repeating delivered announcements, profile segments in trips, profile comparison analytics with
+sample-size caveats, settings UI sliders. Not implemented: profile switching from Android Auto
+templates, profile-specific curve segmentation parameter changes (only lead/timing/phrasing,
+hazard categories, gear, analytics, route prefs and dashboard settings are parameterized).
+
+### Additional data models & migrations (spec 37) — implemented
+`offline_download_tasks`, `driving_profiles`, `gear_recommendations`, `gear_shift_events`,
+`trip_profile_segments`, extended `trips`/`telemetry_samples`/`trip_events`, migration 2→3 SQL and
+migration 1→2 in `RoadCopilotDatabase.MIGRATIONS`. Migration SQL was not executed in a Room
+migration test (no instrumentation run).
+
+### Advanced intelligence systems (spec 38) — implemented (30 new tests)
+Predictive road look-ahead/scenario recommendations; personalised behaviour learning with export/
+reset/exclude; weather + environmental hazards with cache/staleness/offline geometric analysis;
+predictive vehicle diagnostics; intelligent route scoring/recommendation; local road memory; 3D trip
+recording/replay with Compose player; vehicle learning & confirmed calibration; confidence engine;
+predictive context engine; co-driver simulator using the real CopilotEngine. See
+`ADVANCED_INTELLIGENCE.tex` for algorithms, data model and limitations. Not verified: on-device UI,
+Room v4 migration, live weather calls, long-trip performance, hardware.
+
+## Documentation status
+- `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
+  `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).
+  Documents describe actual algorithms and tests; limitations are stated explicitly.
+  `IMPLEMENTATION_PROGRESS.md` (this file) is the living status record.
+
+## Priority remaining work before a production release
+1. Run the app on a real device/emulator: permissions, MapLibre rendering (online and offline packs),
+   foreground service, notification, Compose UI flows, Room migrations.
+2. Test real ELM327 adapters (Classic and BLE) across vehicles; validate BLE characteristic discovery,
+   reconnect and DTC flows.
+3. Test Android Auto on Desktop Head Unit and a real head unit; restrict host validator for Play;
+   consider map tile rendering and adding RPM/coolant/fuel to permitted templates.
+4. Instrumented tests: Room DAO/migration tests (including MIGRATION_3_4, replay/memory/learning
+   tables), Compose UI tests for the Inteligência/Trips/Navigation screens, TelemetryRepository
+   persistence, 3D replay rendering and simulator playback.
+5. Live provider tests and production-grade defaults/self-hosted endpoints; verify Overpass bbox,
+   Open-Meteo weather parsing against live responses and MapLibre offline pack downloads against the
+   OpenFreeMap limits; profile long-trip performance of per-tick intelligence evaluation.
+6. Persist in-progress trips periodically; schedule retention cleanup work; add GPS accuracy to UI
+   state; display maintenance notes list.
+7. Enable R8/resource shrinking and ABI splits for release size, add Baseline Profiles, profile on
+   device.

@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Offline Navigation}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{What works without connectivity}
+Offline operation is implemented across navigation, road analysis, voice and telemetry:
+\begin{itemize}
+\item Saved route snapshots (geometry, steps, OSM corridor, elevation samples) are loaded and re-analysed locally, then navigated with GPS, curve/hazard announcements, gear advice, map matching, route tracking and trip recording.
+\item Routes calculated offline on downloaded road graphs are analysed locally; corridor attributes and hazards come from downloaded OSM data.
+\item TTS works offline when the installed engine has offline voices; otherwise availability is reported.
+\item OBD telemetry, health monitoring, diagnostics and trip analytics are local-only features and never require the network.
+\end{itemize}
+\section{Route snapshots}
+\code{RouteSnapshotStore} writes JSON containing geometry, steps, elevation samples, elevation step, corridor radius and metadata, plus a gzip OSM corridor sidecar (\code{CorridorFileCodec}) and stores the path in \code{routes.snapshotPath}. \code{startSavedRoute} rebuilds the Route and \code{RouteAnalysisRequest}, runs \code{RouteAnalyzer} on device and starts a normal session (\code{offlineRouteUsed = true}). Snapshots are written for every planned route (online or offline).
+\section{Offline routing}
+\code{OfflineRoutingProvider} implements \code{RoutingProvider} using \code{OfflineRouter} over the merged graphs of completed offline regions. It verifies graph files by checksum on load, marks corrupted regions CORRUPTED, supports car profile, avoid tolls/highways/unpaved, one alternative route, one-way/access/turn restrictions and localized instructions. Route planning prefers offline graphs when ``offlineFirst'' is enabled and falls back to the online provider; if the network is unavailable the offline provider is required and errors are explicit when no graph covers the trip. Recalculation on deviation uses the same online/offline fallback.
+\section{Offline road data}
+\code{OfflineCorridorRepository} union-loads stored OSM ways, nodes and restrictions of completed regions intersecting the route bounding box (expanded 500\,m); \code{RouteAnalyzer} then matches the route corridor locally. If no downloaded data covers the route, geometry-only analysis still detects curves and marks missing attributes/hazards with data quality warnings.
+\section{Map tiles}
+Online rendering uses MapLibre with a configurable vector style URL (OpenFreeMap Liberty default). Offline vector packs are downloaded through MapLibre's offline region mechanism only for tile sources that permit offline downloads (see OFFLINE\_MAP\_MANAGEMENT). Without a downloaded pack or network the map base may be blank; navigation, analysis and voice continue.
+\section{Offline indicators}
+The UI shows offline badges on route preview and navigation, an offline notice when a saved route is loaded, data-quality warnings for missing corridor/elevation data, and explicit errors for unavailable online search or routing.
+\section{Limitations}
+Offline routing supports only the car profile and single-destination trips (no waypoints, bicycle or foot). Elevation for newly calculated offline routes is unknown unless already cached in a saved snapshot; offline regions do not pre-download elevation grids. Coverage is limited to the downloaded region bounding boxes (maximum 1\,500\,km$^2$ per rectangular region to keep Overpass queries practical). Truly incremental tile updates are not implemented: ``Atualizar'' re-downloads and replaces data atomically. No local routing engine for entire countries is bundled.
+\section{Verification}
+Offline routing, graph checksums, corridor codec, map-matching offline behaviour, geometry-only curve analysis and the end-to-end offline journey integration test pass as automated unit tests. Live Overpass/MapLibre tile downloads were not executed in this build environment (no emulator/networked device test was run).
+
+\end{document}

@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Offline Map Management}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Model}
+\code{OfflineRegionEntity} stores id, name, bounding box, type (RECTANGLE or CORRIDOR), data version, download/update dates, storage size, download status, map/routing/road-analysis statuses, integrity status, source, ODbL licence, tile source, include-tiles flag, zoom range, tile count, road segment count, graph version/checksum/paths, optional corridor geometry and buffer, error message and auto-update flag. \code{OfflineDownloadTaskEntity} tracks per-region tasks (ROAD\_DATA, GRAPH\_BUILD, MAP\_PACK) with progress, status, retry count and timestamps.
+\section{Tile source policy}
+\code{TileSource} encodes provider id, display name, style or raster URL, attribution, offline permission, maximum tiles and bytes per download, concurrency and zoom limits. OpenFreeMap (vector) is the default and declares offline downloads allowed within 3\,000 tiles, 50\,MB, 4 parallel requests and the app's User-Agent, matching its current public terms. A custom raster source is offline-capable only when the user explicitly confirms that the provider permits it and a URL template is given. The OSM Foundation tile servers are never used. \code{RegionPlan} computes the tile count for the zoom range, automatically lowers the maximum zoom to fit the tile budget (``zoomReduced'' warning) or rejects the area, estimates tile bytes (16\,kB/tile heuristic) and road bytes (22\,kB/km$^2$ heuristic, minimum 250\,kB), compares against free storage (requires 15\% margin) and returns warnings/errors in Portuguese.
+\section{Creating regions}
+\code{OfflineRegionManager.createRegion} is used for center+radius rectangles, searched place bounding boxes and route corridors (buffered route geometry, 50--500\,m per side). It prevents duplicates (same type/source/bounds within 0.002$^\circ$ unless failed/cancelled), creates the region and tasks, and enqueues unique WorkManager work \code{offline_region_<id>}.
+\section{Download pipeline}
+\code{OfflineRegionWorker} calls \code{OfflineEngine.processRegion}:
+\begin{enumerate}
+\item ROAD\_DATA: Overpass query for all highway ways (\code{out body geom}), hazard/crossing/calming/ford nodes, fuel/charging/parking/place nodes and restriction relations. Rectangles use a bbox query; corridors use an \code{around} polyline query with the configured buffer. The parsed corridor is gzip-JSON encoded and written atomically (temporary file + rename).
+\item GRAPH\_BUILD: \code{OfflineGraphBuilder} filters car-inaccessible ways (footways, construction, private/no access, etc.), computes speeds (mapped maxspeed clamped 5--130\,km/h or highway-class defaults, unpaved capped at 50\,km/h), creates directed edges honouring oneway and roundabouts, keeps OSM node ids (synthetic ids if geometry lacks node refs), extracts POIs (fuel, charging, parking, rest areas, places) and translates restriction relations into NO\_TURN/ONLY\_TURN constraints. The graph is encoded with magic, version, nodes, edges, restrictions, POIs and a trailing SHA-256; it is decoded and verified before atomically replacing the file.
+\item MAP\_PACK: MapLibre \code{OfflineManager} downloads the style pack and tile pyramid as an offline region whose metadata is the Road Copilot region id (zoom range bounded by the plan). Progress and completed bytes are observed; exceeding the source byte budget or tile limit aborts with an explicit error. Pause/resume set the pack download state; delete removes the pack.
+\item Finalisation: statuses, integrity VERIFIED, storage size (files + pack bytes), data version \code{osm-<day>}, download/update timestamps are stored; failures store a message and fail the region (network errors retry with WorkManager backoff, non-retryable errors such as budget/area fail immediately).
+\end{enumerate}
+\section{Queue, pause, resume, cancel, retry, update}
+Pause marks the region/tasks PAUSED and sets the MapLibre pack inactive; the worker returns retry. Resume re-queues tasks and re-activates the pack. Cancel cancels unique work, deletes files/pack and marks tasks CANCELLED. Retry resets failed tasks. Update re-queues every task, keeps existing files until new data is validated and replaced atomically, and appends ``+updating'' until complete. \code{enqueueAutoUpdates} updates completed auto-update regions older than 90 days. \code{isOutdated} flags regions whose last update is older than 90 days; the UI shows a warning. Data integrity: graph checksum verification on every load and decode errors mark CORRUPTED.
+\section{Offline routing engine}
+\code{offline-router} uses A* with heuristic $h(n)=d_{haversine}(n,target)/v_{max}$ (admissible), state (node, incoming way) so restrictions are enforced, turn penalty 3\,s, one-way/access/profile filters and edge bans for alternatives (banning the 35\%/65\% primary edges, accepting alternatives within $1.8\times$ cost + 180\,s, up to two). Snapping searches the nearest incident node within 600\,m. Instructions are grouped by way/name and localized with \code{ManeuverTextGenerator}; geometry is the sequence of node coordinates.
+\section{Why not bundled Valhalla or GraphHopper}
+Valhalla's core is C++ requiring cross-compiled native libraries and pre-built routing tiles; no maintained Android library artifact was identified. GraphHopper is Java but on-device PBF import is memory/time heavy and not packaged for Android. A self-contained Kotlin engine over downloaded OSM data was chosen; it is less sophisticated (no full turn-lane or complex restriction modelling beyond via-node relations, no traffic, single car profile) and is documented as such. Pre-built external graphs and larger regional files remain future work.
+\section{Limitations and tests}
+Rectangular road-data regions are capped at 1\,500\,km$^2$; whole-country downloads are not practical via public Overpass. Elevation is not part of region packages. MapLibre pack downloads were not exercised live in this environment. Unit tests cover the corridor codec and corruption rejection, graph codec round trip/determinism/tamper detection, offline A* routing (shortest path, one-way both directions, private/footway/construction exclusion, toll/gravel/motorway avoidance, turn restrictions NO/ONLY, alternatives, snapping failures, merging, synthetic nodes, English/Portuguese instructions) and tile-source policy/budget helpers. 9 offline-router tests and 3 offline-maps tests pass.
+
+\end{document}

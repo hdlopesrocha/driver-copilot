@@ -1,0 +1,36 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Curve Classification}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Five categories}
+The base category depends on the minimum radius $R_{\min}$ measured on the curve:
+\begin{center}\begin{tabular}{@{}lll@{}}\toprule
+Category & $R_{\min}$ (m) & Example\\\midrule
+VERY\_SLIGHT & $\ge 450$ & motorway sweep\\
+SLIGHT & $[220, 450[$ & sweeping rural bend\\
+MODERATE & $[100, 220[$ & rural bend\\
+SHARP & $[45, 100[$ & urban corner\\
+VERY\_SHARP & $< 45$ & hairpin / tight junction\\\bottomrule
+\end{tabular}\end{center}
+Turning angle alone is never used. A $90^\circ$ bend with 300\,m radius is SLIGHT; a $90^\circ$ hairpin with 15\,m radius is VERY\_SHARP.
+\section{Modifiers}
+\begin{itemize}
+\item Large heading change: if total heading change $\ge 100^\circ$, the category is not VERY\_SHARP and $R_{\min}$ lies within 12\% above the category's lower radius bound, severity rises one level. Audit note: \code{large_heading_near_boundary}.
+\item Road context: narrow mapped width ($<4.5$\,m) or approach gradient $\le -6\%$ escalates SHARP curves, or curves within 10\% of the next lower boundary, by one level. The base category and measurements are always kept.
+\item Shape: curves with total heading change $\ge 120^\circ$ and $R_{\min} \le 35$\,m are HAIRPIN and VERY\_SHARP. Tightening/opening compare mean curvature of the last and first thirds (ratio $\ge 1.35$ and difference $\ge 0.0025\,\mathrm{m}^{-1}$, at least 25$^\circ$ and 10 samples). COMPOUND requires peak curvature $\ge 1.8\times$ median without a monotone trend.
+\end{itemize}
+\section{Advanced configurations}
+Sequences (S-curve, reverse curve, consecutive sharp, generic sequence) are detected by \code{CurveAnalyzer}; each curve references the strongest sequence containing it. S-bends, hairpins and tightening curves are covered by tests. The copilot uses sequences for coherent multi-curve sentences and start/end announcements.
+\section{Difficulty advisory}
+\code{ConservativeSpeedAdvisory} computes $v=\sqrt{a_{lat}R}$ with $a_{lat}=1.5\,\mathrm{m/s^2}$ (paved), 1.2 (unknown), 0.6 (unpaved), scaled down for low confidence. It is used only internally by the gear advisor to judge whether a driver is carrying too much speed into a curve. It is never spoken as a target speed and never presented as a safe speed.
+\section{Test results}
+Synthetic tests confirm categories for R=600, 300, 150, 65, 30 and 16\,m; R=300 90$^\circ$ remains SLIGHT; boundary escalation (R=225, 110$^\circ$ $\rightarrow$ MODERATE, base SLIGHT); context escalation on narrow roads and steep descents; tightening and opening spirals; 170$^\circ$ left hairpin; and a noisy 900\,m straight rejects false curves.
+
+\end{document}

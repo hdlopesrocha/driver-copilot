@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Vehicle Health and Diagnostics}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Diagnostics sessions}
+\code{VehicleHealthManager.runDiagnostics(vehicleId)} reads stored, pending and permanent DTCs plus monitor readiness through the active gateway, stores a \code{diagnostic_sessions} row (adapter, protocol, MIL, counts, readiness), inserts history rows in \code{diagnostic_codes}, and returns a \code{DiagnosticReport}. Failures for individual reads are reported in notes instead of aborting the whole report. Significant codes create deduplicated alerts (24\,h per code).
+\section{DTC explanations}
+\code{DtcKnowledge} contains bilingual (pt-PT/en) entries for 24 common powertrain codes (MAF, coolant/intake temperature, throttle, lean/rich banks, random and cylinder misfires 1--4, EGR flow, catalyst efficiency banks 1/2, EVAP small/large leak, speed sensor, system voltage low/high, transmission MIL request). Each entry states meaning, subsystem, possible causes, severity and next steps. Unknown codes receive a generic system-level explanation by code family, explicitly stating that no specific description is available and that a code does not identify a failed component. Codes are never presented as definitive mechanical diagnoses.
+\section{Clearing codes}
+Clearing requires \code{confirmed = true}; the UI uses a confirmation dialog explaining that emission codes and readiness monitors are erased and that the vehicle may refuse. On success, active STORED/PENDING rows are marked CLEARED with a timestamp.
+\section{Health monitor}
+\code{HealthMonitor} evaluates only AVAILABLE, non-estimated measurements (ESTIMATED source or estimated flag rejected; STALE/DISCONNECTED/UNSUPPORTED ignored; SIMULATION accepted only in mock mode). A condition must persist for 3 consecutive evaluations before an alert; active alerts are not repeated and clear only after hysteresis (3\% beyond the threshold in the safe direction) using known values. Rules:
+\begin{center}\begin{tabular}{@{}llll@{}}\toprule
+Parameter & Warning & Critical & Clean-up hysteresis\\\midrule
+Coolant temperature & $\ge 105^\circ$C & $\ge 115^\circ$C & $< 101.85^\circ$C\\
+Oil temperature & $\ge 130^\circ$C & $\ge 145^\circ$C & $< 126.1^\circ$C\\
+Module voltage low & $< 12.0$\,V & $\le 11.2$\,V & $> 12.36$\,V\\
+Module voltage high & $> 15.0$\,V & --- & $\le 14.55$\,V\\
+STFT / LTFT & $>30\%$ / $>25\%$ abs & --- & hysteresis 3\%\\
+Engine load & $\ge 92\%$ & --- & $< 89.2\%$\\
+\bottomrule\end{tabular}\end{center}
+Messages use non-definitive wording (``elevada''/``baixa'', check suggestions). Critical alerts are enqueued for voice with CRITICAL\_VEHICLE\_SAFETY priority; warnings use NAVIGATION\_MANEUVER priority so they outrank moderate curves while never interrupting hazards or sharp curve warnings. Alerts and maintenance notes are persisted per vehicle; connection history and diagnostic sessions are listed in the UI.
+\section{Multiple vehicles and profiles}
+Vehicles (\code{vehicles}) and their engine/transmission/fuel/tank characteristics (\code{vehicle_profiles}) are stored in Room; the UI can select the active vehicle and edit/validate the profile (max/idle/recommended RPM, gear count, ratios, final drive, tank, fuel price, engine, fuel and transmission types). VehicleConfig validation rejects invalid ranges. Threshold overrides per vehicle are supported by the data model (\code{thresholdsJson}) but the UI does not edit them yet; defaults apply.
+\section{Test results}
+3 health-monitor tests pass covering sustained readings, wording, severity escalation, hysteresis, estimated/stale/disconnected rejection, voltage/trim/load/oil rules and re-alerting after recovery. DTC decoding/knowledge tests pass in \code{core:vehicle}. Diagnostics sessions and alert persistence were not instrumented-tested on a device; mock adapter exposes sample DTCs for manual testing.
+
+\end{document}

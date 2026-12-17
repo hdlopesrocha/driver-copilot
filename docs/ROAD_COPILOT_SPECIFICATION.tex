@@ -1,0 +1,651 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+
+\definecolor{rcblue}{HTML}{0B3D5C}
+\definecolor{rcamber}{HTML}{C77700}
+\definecolor{rcgray}{HTML}{4A4A4A}
+\definecolor{codegray}{HTML}{F4F4F4}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codegray},
+  breaklines=true,
+  columns=fullflexible,
+  frame=single,
+  rulecolor=\color{black!20},
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=2mm,
+  xrightmargin=2mm
+}
+
+\titleformat{\section}{\Large\bfseries\color{rcblue}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries\color{rcblue!85!black}}{\thesubsection}{0.5em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{rcgray}}{\thesubsubsection}{0.5em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Road Copilot --- Technical Specification}
+\fancyhead[R]{\small Version 1.0}
+\fancyfoot[C]{\thepage}
+
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\R}{\mathbb{R}}
+
+\title{\textbf{\color{rcblue}Road Copilot}\\[4pt]
+\large Intelligent Navigation, Predictive Driving Assistant and Vehicle Telemetry\\[6pt]
+\normalsize Technical Specification, Architecture and Implementation Plan}
+\author{Repository: \code{driver-copilot} \\ Document: \code{docs/ROAD\_COPILOT\_SPECIFICATION.tex}}
+\date{16 December 2026 --- Version 1.0}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+This document is the engineering specification of \textbf{Road Copilot}, an Android application that combines OpenStreetMap-based navigation, mathematical road-geometry analysis, predictive curve and hazard announcements through Text-to-Speech (TTS), OBD-II vehicle telemetry of the actual vehicle-reported or sensor-derived data, vehicle health monitoring, trip analytics, offline operation and Android Auto integration. It records the state of the repository before implementation (empty), the technology choices justified by the environment and by the current documentation of the Android platform, the modular architecture, the mathematical algorithms, the data model, the inter-module interfaces, the safety and privacy constraints, the known limitations, the implementation phases and the testing strategy. The companion documents in \code{docs/} describe the implemented subsystems in detail.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%======================================================================
+\section{Scope and project objective}
+%======================================================================
+
+Road Copilot is a driving companion for standard Android smartphones, projected onto Android Auto. Its defining property is that it \emph{understands the road ahead} and explains it proactively: it computes curvature from mapped road geometry, classifies every curve, detects mapped and inferred hazards, and delivers spoken announcements with timing adapted to the current vehicle speed. The application is \emph{not} an ADAS replacement: it never controls steering, braking or acceleration, and it never presents a calculated speed as a guaranteed safe speed.
+
+The first fully functional milestone covers: OpenStreetMap navigation, GPS tracking, mathematical curve detection, five-level curve classification, advance TTS announcements for every curve, hazard announcements, Portuguese voice support and a basic vehicle dashboard. The complete target scope additionally covers real OBD-II telemetry, diagnostics, trip analytics, offline operation and Android Auto.
+
+\subsection{What was inspected before implementation}
+
+At project start the working directory \code{/home/hdlrocha/driver-copilot} contained no source code, no build scripts, no documentation and no version-control metadata. The design therefore starts from a clean multi-module Android project. The development environment was inspected and provides:
+
+\begin{itemize}[leftmargin=1.4em]
+  \item OpenJDK 21.0.13 (LTS), Android SDK Platform 35 (Android 15), build-tools 35.0.0 and platform-tools;
+  \item Gradle 8.10.2 (cached wrapper distribution), Android Gradle Plugin 8.8.1 available from \emph{Google Maven};
+  \item TeX Live with \code{pdflatex} for building this document.
+\end{itemize}
+
+The build uses a Gradle wrapper pinned to 8.10.2, AGP 8.8.1, Kotlin 2.1.0, \code{compileSdk} 35, \code{targetSdk} 35 and \code{minSdk} 26 (Android 8.0), which is required by the Android for Cars App Library and covers the supported Android Auto phones.
+
+\subsection{External requirements researched}
+
+The following facts were verified against current official or primary sources before architectural decisions were frozen:
+
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Android Auto is not Android Automotive OS.} The primary target is a phone application projected onto Android Auto. This is implemented with the Android for Cars App Library (\code{androidx.car.app:app:1.7.0}, the stable line at design time; 1.8.0 was published during development and is API compatible). The app declares a \code{CarAppService} with category \code{androidx.car.app.category.NAVIGATION}; navigation templates additionally require the \code{androidx.car.app.NAVIGATION\_TEMPLATES} permission and drawing on the map surface requires \code{androidx.car.app.ACCESS\_SURFACE}.
+  \item \textbf{Navigation templates.} \code{NavigationTemplate} is the supported template for active guidance: it shows routing information and travel estimates and exposes a drawing surface through \code{SurfaceCallback}. \code{MapTemplate}, \code{PlaceListNavigationTemplate} and \code{RoutePreviewNavigationTemplate} are deprecated and are not used. Navigation applications must report navigation lifecycle to the host through \code{NavigationManager} (\code{navigationStarted}, \code{navigationEnded}, \code{Trip} estimates, \code{onStopNavigation}) so that the head unit and instrument cluster can present consistent information. In-context \code{Alert} objects are the supported way to surface important navigation alerts. Template content must respect driving-distraction rules: limited interaction, large text (24\,dp or larger on maps unless paired with a visual element), light/dark map variants following \code{CarContext.isDarkMode}.
+  \item \textbf{OpenStreetMap licensing and tile policy.} OSM data is licensed under the ODbL; attribution ``\copyright{} OpenStreetMap contributors'' must remain visible in both the phone and Android Auto experiences. The OSM Foundation tile servers (\code{tile.openstreetmap.org}) explicitly forbid bulk downloading and offline prefetching and require a unique User-Agent and honouring of cache headers. Therefore Road Copilot never hardcodes the OSM tile server, exposes a \code{TileSource} abstraction, and restricts offline tile downloads to sources whose configuration declares that offline downloading is permitted. The default online basemap is a MapLibre vector style from OpenFreeMap (\code{https://tiles.openfreemap.org/styles/liberty}), which is free and keyless and renders OSM-derived vector tiles; the style URL is configurable. The map style attribution is always displayed.
+  \item \textbf{Nominatim usage policy.} The public Nominatim instance allows at most 1 request per second per application, requires an identifying User-Agent, forbids client-side autocomplete, forbids systematic/bulk queries and recommends caching and switchable endpoints. Search is therefore submitted explicitly by the user, rate-limited to one request per second, cached, and the endpoint is configurable. Autocomplete is not implemented.
+  \item \textbf{Routing engines.} OSRM is integrated as the primary provider (public FOSSGIS demo server \code{routing.openstreetmap.de} / \code{router.project-osrm.org} are rate-limited and not guaranteed for production; the base URL is configurable, a self-hosted OSRM or Valhalla instance is the production path). A Valhalla provider is implemented against the Valhalla HTTP API with a configurable base URL. Both providers respect a one-request-per-second limiter. Routing requests are sent only when the user requests a route (privacy).
+  \item \textbf{Overpass API.} Road attributes and hazards not present in the routing response are fetched from an Overpass API endpoint using a corridor query around the route polyline (highway ways and tagged nodes within a radius). Overpass is a shared community resource: queries are issued once per analyzed route, cached, and the endpoint is configurable.
+  \item \textbf{Elevation.} Elevation samples are obtained through a configurable \code{ElevationProvider}. The default development configuration uses OpenTopoData's SRTM 30\,m dataset (rate-limited, 100 locations per request). When the provider is not configured, unavailable or offline without cached data, gradients are explicitly \emph{unknown}; no gradient is invented.
+  \item \textbf{OBD-II.} ELM327-compatible adapters are accessed over Bluetooth Classic RFCOMM (SPP UUID \code{00001101-0000-1000-8000-00805F9B34FB}) or Bluetooth Low Energy (GATT with notify/write characteristics, auto-discovered). Standardized Mode~01/03/07/0A services are implemented from SAE J1979 definitions. PIDs are never assumed to be supported: support is discovered from the PID-support bitmasks (0100, 0120, 0140, 0160) and updated when an adapter answers \code{NO DATA} or an invalid response. Manufacturer-specific parameters are accessible only through an explicit extension mechanism and are never fabricated.
+\end{enumerate}
+
+%======================================================================
+\section{Technology stack and module architecture}
+%======================================================================
+
+\subsection{Stack}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Concern} & \textbf{Choice} \\
+\midrule
+Language & Kotlin 2.1.0, coroutines and \code{Flow}, structured concurrency \\
+UI & Jetpack Compose, Material 3, Navigation Compose, custom automotive design system \\
+DI & Hilt 2.56.2 (application level); libraries expose plain constructors and interfaces \\
+Persistence & Room 2.7.1 (KSP), DataStore Preferences, local files for offline tiles/JSON \\
+Background & WorkManager (offline region downloads), foreground service for active navigation, CoroutineWorker \\
+Mapping & MapLibre Native Android 11.13.5, GeoJSON overlays, configurable style/tile sources \\
+Routing & OSRM (primary) and Valhalla (alternative), configurable endpoints, OkHttp + kotlinx.serialization \\
+Location / sensors & Android \code{LocationManager} (GPS + network), \code{SensorManager} (accelerometer, gyroscope) \\
+Vehicle & Bluetooth Classic SPP and BLE GATT transports, ELM327 protocol, mock adapter for development \\
+Android Auto & Android for Cars App Library 1.7.0: \code{CarAppService}, \code{NavigationTemplate}, \code{SurfaceCallback}, \code{NavigationManager}, \code{Alert} \\
+TTS & Android \code{TextToSpeech}, voice discovery, \code{AudioFocusManager} \\
+Testing & JUnit 4/5-compatible JUnit 4, kotlinx-coroutines-test, synthetic geometry suites, fakes for every external interface \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Module graph}
+
+Twenty-three Gradle modules separate pure, UI-free reasoning from Android integration. Nine algorithm/domain modules are pure Kotlin/JVM libraries so their tests run without an emulator. The road-analysis engines have no Android dependency at all.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=8mm, inner sep=3pt, fill=blue!4},
+  jvm/.style={box, fill=green!7},
+  android/.style={box, fill=orange!8},
+  arr/.style={-{Latex[length=1.6mm]}, draw=black!60}
+]
+\node[jvm] (geo) at (0,0) {\textbf{core:geo}\\geo math, polyline, grid};
+\node[jvm] (curve) at (4.6,0) {\textbf{curve-analysis}\\curvature, classification};
+\node[jvm] (hazard) at (9.2,0) {\textbf{hazard-analysis}\\OSM tags, hazards, elevation};
+\node[jvm] (vehicle) at (13.6,0) {\textbf{core:vehicle}\\PIDs, ELM327 parser, DTC, units};
+\node[jvm] (road) at (2.3,-1.7) {\textbf{road-analysis}\\route orchestrator, cache};
+\node[jvm] (network) at (8.0,-1.7) {\textbf{core:network}\\OSRM/Overpass/Nominatim/elevation};
+\node[jvm] (routing) at (12.2,-1.7) {\textbf{routing}\\route models, OSRM, Valhalla};
+\node[jvm] (copilot) at (4.8,-3.4) {\textbf{driving-copilot}\\scheduler, messages, queue};
+\node[jvm] (nav) at (9.4,-3.4) {\textbf{navigation}\\map matching, tracker, simulator};
+\node[jvm] (analytics) at (13.6,-3.4) {\textbf{trip-analytics}\\events, curve analytics, reports};
+\node[android] (core) at (0,-3.4) {\textbf{core}\\dispatchers, clock};
+\node[android] (db) at (1.9,-5.1) {\textbf{core:database}\\Room};
+\node[android] (loc) at (4.4,-5.1) {\textbf{core:location}\\GPS, simulated fixes};
+\node[android] (audio) at (7.2,-5.1) {\textbf{core:audio}\\audio focus};
+\node[android] (tts) at (9.9,-5.1) {\textbf{tts}\\TextToSpeech engine};
+\node[android] (obd) at (12.9,-5.1) {\textbf{obd}\\BT transports, polling};
+\node[android] (telemetry) at (1.5,-6.8) {\textbf{telemetry}\\aggregation, speed source, fuel};
+\node[android] (health) at (5.2,-6.8) {\textbf{vehicle-health}\\DTC sessions, health monitor};
+\node[android] (offline) at (9.2,-6.8) {\textbf{offline-maps}\\regions, tiles, downloads};
+\node[android] (settings) at (12.6,-6.8) {\textbf{settings}\\DataStore};
+\node[android] (design) at (1.6,-8.4) {\textbf{design-system}\\theme, gauges, badges};
+\node[android] (auto) at (5.7,-8.4) {\textbf{android-auto}\\CarAppService, templates};
+\node[android] (app) at (10.4,-8.4) {\textbf{app}\\Compose UI, Hilt, coordinator};
+
+\draw[arr] (geo) -- (curve);
+\draw[arr] (curve) -- (hazard);
+\draw[arr] (geo) -- (road);
+\draw[arr] (curve) -- (road);
+\draw[arr] (hazard) -- (network);
+\draw[arr] (hazard) -- (road);
+\draw[arr] (network) -- (routing);
+\draw[arr] (geo) -- (nav);
+\draw[arr] (routing) -- (nav);
+\draw[arr] (road) -- (copilot);
+\draw[arr] (nav) -- (analytics);
+\draw[arr] (vehicle) -- (obd);
+\draw[arr] (vehicle) -- (telemetry);
+\draw[arr] (copilot) -- (tts);
+\draw[arr] (audio) -- (tts);
+\draw[arr] (copilot) -- (auto);
+\draw[arr] (vehicle) -- (health);
+\draw[arr] (design) -- (app);
+\draw[arr] (db) -- (app);
+\draw[arr] (offline) -- (app);
+\draw[arr] (auto) -- (app);
+\draw[arr] (settings) -- (app);
+\draw[arr] (tts) -- (app);
+\draw[arr] (telemetry) -- (app);
+\draw[arr] (health) -- (app);
+\draw[arr] (analytics) -- (app);
+\draw[arr] (road) -- (app);
+\draw[arr] (routing) -- (app);
+\draw[arr] (loc) -- (app);
+\end{tikzpicture}
+\caption{Module architecture. Green: pure Kotlin/JVM modules (no Android dependency). Orange: Android library/application modules. Only selected primary dependency edges are drawn; \code{app} additionally depends on all domain modules for wiring.}
+\end{figure}
+
+\subsection{Dependency rules}
+
+\begin{enumerate}[leftmargin=1.4em]
+  \item Algorithm modules (\code{core:geo}, \code{curve-analysis}, \code{hazard-analysis}, \code{core:vehicle}, \code{road-analysis}, \code{driving-copilot}, \code{navigation}, \code{trip-analytics}, \code{routing}, \code{core:network}) contain no Android imports and are independently unit-testable.
+  \item Hilt is applied only in the \code{app} module. Libraries expose constructors and interfaces; No Android library depends on \code{app}.
+  \item External providers (routing, geocoding, Overpass, elevation, tiles, TTS, OBD, location) are behind interfaces and replaceable at runtime or in tests.
+  \item The \code{android-auto} module communicates with the phone navigation core through \code{CarNavigationBridge}, a process-local state holder; no Android Auto class leaks into domain code.
+  \item \code{core:database} holds Room entities and DAOs; domain modules define persistence ports implemented by app-level adapters so algorithm modules do not depend on Room.
+\end{enumerate}
+
+%======================================================================
+\section{Domain data model}
+%======================================================================
+
+\subsection{Core value types}
+\begin{itemize}[leftmargin=1.4em]
+  \item \code{GeoPoint(latitude, longitude)} with range validation; \code{LocalPoint(x, y)} in metres in a local tangent plane (east, north).
+  \item \code{LocalTangentPlane(origin)}: equirectangular projection around the origin point with Earth radius $R_\oplus = 6\,371\,008.8$\,m, accurate to centimetres over road-scale distances (a few kilometres).
+  \item \code{RoadTags}: immutable key/value map of OSM tags; unknown attributes are represented by absence, never by default numeric values.
+  \item \code{RoadAttributes}: typed view of tags with nullable fields (road class, speed limit in km/h, surface, smoothness, width, lanes, oneway, incline, bridge, tunnel, junction, access, name, ref). Each field is nullable; parsing functions return \code{null} for unparseable or missing values and keep the raw value in diagnostics.
+  \item \code{Route}: provider, geometry polyline, distance, duration, ordered \code{RouteStep} list (maneuver type, modifier, road name, instruction offsets), legs, alternatives, attribution.
+  \item \code{TelemetrySample}: parameter id, value, unit, source, timestamp, status, estimated flag, confidence, refresh interval.
+\end{itemize}
+
+\subsection{Curve model}
+
+\code{CurveSegment} is the reusable result of curve analysis. Its fields are listed in Table~\ref{tab:curve}.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Field} & \textbf{Meaning} \\
+\midrule
+\code{id} & Deterministic identifier derived from road identifier, start offset and analysis version \\
+\code{roadId} & Identifier of the analysed road/geometry (OSM way id or route segment id) \\
+\code{start}, \code{end} & Coordinates of the analysis boundaries of the curve (cut points) \\
+\code{entry}, \code{exit} & Coordinates where curvature rises above / falls below the exit threshold \\
+\code{direction} & \code{LEFT} or \code{RIGHT}, from the sign of heading change in travel direction \\
+\code{category} & \code{VERY_SLIGHT}, \code{SLIGHT}, \code{MODERATE}, \code{SHARP}, \code{VERY_SHARP} \\
+\code{shape} & \code{CONSTANT_RADIUS}, \code{TIGHTENING}, \code{OPENING}, \code{COMPOUND}, \code{HAIRPIN} \\
+\code{lengthMeters} & Arc length between entry and exit (resampled geometry) \\
+\code{minRadiusMeters} & $1/\max|\kappa|$ inside the curve \\
+\code{avgRadiusMeters} & Arc length divided by absolute total heading change (effective radius) \\
+\code{maxCurvature} & $\max|\kappa|$ in m$^{-1}$ \\
+\code{totalHeadingChangeDeg} & Absolute accumulated heading change over the curve \\
+\code{confidence} & 0--1 score from geometry consistency, method agreement and provenance \\
+\code{provenance} & \code{OSM_ROUTE_GEOMETRY} or \code{SYNTHETIC/TEST} value, plus upstream provider id \\
+\code{startOffsetMeters}, \code{endOffsetMeters} & Offsets along the geometry used for analysis \\
+\code{elevationStartMeters}, \code{elevationEndMeters}, \code{meanGradientPercent} & Nullable elevation metadata \\
+\code{relatedHazardIds} & Hazards associated with this curve \\
+\code{nextCurveId}, \code{nextCurveGapMeters}, \code{sequenceId} & Relationship with the following curve and curve sequence \\
+\bottomrule
+\end{tabularx}
+\caption{CurveSegment model. Individual measurements are stored alongside the classification.}
+\label{tab:curve}
+\end{table}
+
+\code{CurveSequence}: \code{id}, ordered \code{curveIds}, \code{type} (\code{S\_CURVE}, \code{REVERSE\_CURVE}, \code{CONSECUTIVE\_SHARP}, \code{SEQUENCE}), start/end offsets, total length, maximum category, description metadata.
+
+\subsection{Hazard model}
+
+\code{Hazard}: \code{id}, \code{type} (enumerated, grouped into \code{ROAD\_GEOMETRY}, \code{ELEVATION}, \code{INFRASTRUCTURE}, \code{ENVIRONMENTAL}, \code{ROAD\_SURFACE}), \code{severity} (\code{INFO}, \code{LOW}, \code{MEDIUM}, \code{HIGH}, \code{CRITICAL}), \code{confidence} in $[0,1]$, \code{source} (\code{OSM\_TAG}, \code{GEOMETRY\_ANALYSIS}, \code{ELEVATION\_ANALYSIS}, \code{CACHE/ROUTE\_SNAPSHOT}, \code{USER\_REPORT}), \code{mapping} (\code{EXPLICITLY\_MAPPED} vs \code{INFERRED}), geometry (point or interval along the road), offset interval along the route, \code{relatedCurveId}, attributes map, timestamp where applicable. The \code{mapping} and \code{source} fields govern the wording of announcements: an explicitly mapped animal-crossing zone is announced as ``animal crossing zone identified'', never as ``there are animals on the road''. Inferred hazards are never presented as confirmed.
+
+\subsection{Vehicle and telemetry model}
+
+\code{ParameterId} enumerates standardized parameters: engine load, coolant temperature, short/long-term fuel trim, intake manifold pressure, RPM, vehicle speed, timing advance, intake air temperature, MAF, throttle position, run time, distance with MIL, fuel level, ambient air temperature, oil temperature, engine fuel rate, control module voltage, absolute load, commanded equivalence ratio, relative throttle position, accelerator pedal positions D/E/F, fuel rail pressure, barometric pressure, catalyst temperature, driver demand and actual engine torque, engine reference torque, OBD standard, hybrid battery life, plus synthetic/derived parameters (instantaneous and average consumption, range, gear, tire pressures as extension parameters). Each \code{TelemetrySample} carries its \code{TelemetryStatus} (\code{AVAILABLE}, \code{UNSUPPORTED}, \code{DISCONNECTED}, \code{STALE}, \code{INVALID}), \code{TelemetrySource} (\code{OBD\_II}, \code{GPS}, \code{IMU}, \code{ESTIMATED}, \code{SIMULATION}, \code{VEHICLE\_PROFILE}) and \code{estimated} flag. Simulation is a distinct source and is only active in explicitly enabled developer mode.
+
+%======================================================================
+\section{Algorithms}
+%======================================================================
+
+\subsection{Coordinate processing and geometry preprocessing}
+
+Each polyline is projected into a local tangent plane centred on its first point. Cumulative along-track distance is computed from consecutive projected points. The geometry is resampled uniformly at spacing $\Delta s$ (default 5\,m) by walking the original segments in metric space, so no original vertex is lost from cumulative distances. Resampled coordinates are smoothed with a Savitzky--Golay filter (default window 7 samples, cubic polynomial, i.e.\ a 35\,m support), which suppresses digitisation noise while preserving curvature extrema better than a moving average. Filter coefficients are derived by least squares on the Vandermonde matrix; boundaries use one-sided window evaluations. Smoothing is applied to map geometry for prediction, never to noisy GPS traces.
+
+\subsection{Curvature estimation}
+
+Let $\theta_i$ be the unwrapped heading of the smoothed polyline at resampled point $i$ (heading measured clockwise from north, increasing on right turns) and $s_i$ the cumulative distance. The primary estimator is the heading derivative over a centred window $\pm w$ samples (default $w=3$, 30\,m span):
+\begin{equation}
+\kappa_i = \frac{\operatorname{unwrap}(\theta_{i+w}-\theta_{i-w})}{s_{i+w}-s_{i-w}}, \qquad \kappa_i > 0 \Rightarrow \text{right turn.}
+\end{equation}
+Two complementary estimators are computed for cross-validation: (a) the signed Menger curvature of the circumcircle through three points $(p_{i-k}, p_i, p_{i+k})$,
+\begin{equation}
+\kappa_{\text{circle}} = \frac{4\,A}{|a|\,|b|\,|c|} \cdot \operatorname{sign}\big((p_{i+k}-p_i)\times(p_i-p_{i-k})\big),
+\end{equation}
+where $A$ is the triangle area and $a,b,c$ its side lengths; and (b) a sliding-window algebraic circle fit over $2k+1$ points giving a smoothed curvature and centre. Radius is $R = 1/|\kappa|$, with near-zero curvature handled by thresholding ($ |\kappa| < 10^{-6}$ treated as straight). The local estimators are combined through a confidence score rather than averaged blindly: the heading-derivative curvature is primary because it is bounded by the window, and agreement with the circle estimators raises confidence.
+
+\subsection{Curve segmentation}
+
+Segmentation uses hysteresis on curvature and validation on accumulated heading change:
+\begin{enumerate}[leftmargin=1.4em]
+  \item Mark \emph{core samples} where $|\kappa_i| \ge 1/R_{\text{enter}}$ (default $R_{\text{enter}} = 500$\,m).
+  \item Grow connected groups of core samples of the same sign, bridging short gaps up to $g_{\max}$ (default 10\,m) and splitting when the sign changes or curvature stays below the exit level $1/R_{\text{exit}}$ ($R_{\text{exit}} = 650$\,m) for longer than the gap. Opposite-sign groups are never merged.
+  \item Extend each group outward while $|\kappa| \ge 1/R_{\text{exit}}$ to capture entry and exit; entry/exit coordinates are the boundary samples.
+  \item Validate the candidate: discard it if the absolute total unwrapped heading change over the boundaries is below $\Delta\theta_{\min}$ (default $10^\circ$) or its length is below $L_{\min}$ (default 15\,m). This rejects isolated digitisation kinks, traffic-calming offsets and GPS-free noise.
+  \item Merge consecutive same-direction curves separated by a gap smaller than 8\,m when the heading change inside the gap is below $5^\circ$.
+  \item For each retained curve compute: length, $\max|\kappa|$, $R_{\min}$, effective radius $R_{\text{avg}} = L / |\Delta\theta_{\text{total}}|$, total heading change, and the shape descriptor by comparing mean curvature of the first and last thirds (tightening if the last third exceeds the first by at least 30\% and 0.002\,m$^{-1}$; opening symmetrically; hairpin when $\Delta\theta_{\text{total}} \ge 120^\circ$ and $R_{\min} \le 35$\,m; compound when the peak exceeds 1.8$\times$ the median without a monotone trend; otherwise constant radius).
+\end{enumerate}
+
+\subsection{Curve classification}
+
+Classification uses the minimum radius as the geometric backbone, with heading change, shape, and optional road context as modifiers. Thresholds (Table~\ref{tab:class}) were chosen so that each class corresponds to a physically distinct driving demand.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Category} & \textbf{Min radius $R_{\min}$} & \textbf{Typical example} & \textbf{Curvature at boundary} \\
+\midrule
+\code{VERY_SLIGHT} & $R_{\min} \ge 450$\,m & motorway sweep & $\le 2.22\times10^{-3}$\,m$^{-1}$ \\
+\code{SLIGHT} & $220 \le R_{\min} < 450$\,m & sweeping bend & $\le 4.55\times10^{-3}$\,m$^{-1}$ \\
+\code{MODERATE} & $100 \le R_{\min} < 220$\,m & rural bend & $\le 1.0\times10^{-2}$\,m$^{-1}$ \\
+\code{SHARP} & $45 \le R_{\min} < 100$\,m & urban corner & $\le 2.22\times10^{-2}$\,m$^{-1}$ \\
+\code{VERY\_SHARP} & $R_{\min} < 45$\,m & hairpin, tight junction & $> 2.22\times10^{-2}$\,m$^{-1}$ \\
+\bottomrule
+\end{tabular}
+\caption{Curve category thresholds on minimum radius. A $90^\circ$ bend of 300\,m radius is \code{SLIGHT}; the same $90^\circ$ with a 15\,m radius is \code{VERY\_SHARP}.}
+\label{tab:class}
+\end{table}
+
+Modifiers applied after the base classification, in order:
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Large heading change near a boundary:} if $\Delta\theta_{\text{total}} \ge 100^\circ$ and the base category is not \code{VERY\_SHARP} and $R_{\min}$ is within 12\% of the next-lower threshold, severity is raised by one level. This captures long tightening bends and near-hairpins without reclassifying a gentle 180$^\circ$ motorway sweep.
+  \item \textbf{Context modifier (optional, recorded separately):} when road width is known and below 4.5\,m, or the curve directly follows a descent steeper than $-6\%$, \code{difficulty} is raised: category is escalated by one level when the curve is already \code{SHARP} or when it is near the next-lower radius boundary (within 10\%). In all cases the raw measurements and the base category remain stored so the decision is auditable.
+  \item \textbf{Hairpin shape:} \code{HAIRPIN} is assigned when total heading change $\ge 120^\circ$ and $R_{\min} \le 35$\,m, regardless of the base category (which will normally be \code{VERY\_SHARP}).
+\end{itemize}
+
+\subsubsection{Curve sequences and relationships}
+Curves are ordered by along-track offset. Consecutive curves with opposite directions form an \code{S\_CURVE} when the straight gap is at most 30\,m and a \code{REVERSE\_CURVE} when the gap is at most 150\,m. Two or more consecutive \code{SHARP}/\code{VERY\_SHARP} curves with gaps at most 150\,m form \code{CONSECUTIVE\_SHARP}. Any run of at least three curves whose gaps are each at most 200\,m forms a generic \code{SEQUENCE}. Each curve stores \code{nextCurveId} and the gap to the next curve so the copilot can reason about the whole sequence; groups may overlap (e.g.\ a run of four curves that contains an S-curve pair).
+
+\subsection{Elevation and gradient analysis}
+
+An elevation profile is a list of samples $(s_j, h_j)$ with along-track distance and elevation. Samples are median-filtered (3-point) and gradients are estimated per sample by least-squares linear regression over a window of $\pm 50$\,m:
+\begin{equation}
+g_i = 100 \cdot \frac{\sum (s_j-\bar s)(h_j-\bar h)}{\sum (s_j-\bar s)^2}\; [\%].
+\end{equation}
+Steep descent is $g \le -6\%$ and steep climb $g \ge +6\%$ sustained over at least 150\,m; abrupt gradient change is a shift of at least 5 percentage points between two consecutive 100\,m windows; mountain-road context is labelled when the route both climbs and descends steeply with high curvature density. Sharp curves whose preceding 300\,m contain a steep descent trigger \code{DESCENT\_BEFORE\_SHARP\_CURVE}. Total ascent/descent are computed from the filtered profile. If fewer than two valid samples exist, all gradients are unknown.
+
+\subsection{Hazard extraction and detection}
+
+Hazards come from three detectors and are merged and deduplicated by type and overlapping interval
+(distance intervals within 30\,m of the same type collapse, keeping the highest severity/confidence and the union of sources):
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{OSM tag extraction} on the corridor ways and nodes matched to the route. Road class from \code{highway=*}; speed limits from \code{maxspeed=*} with unit and country-implicit values marked low confidence only when ISO country codes are known (plain numbers are km/h); surfaces (\code{surface=gravel|unpaved|dirt|ground|grass|sand|mud|cobblestone|sett|compacted|fine_gravel|pebblestone}; \code{smoothness=bad|very_bad|horrible|very_horrible|impassable}; \code{tracktype}); narrow infrastructure (\code{width}, \code{maxwidth}, \code{lanes}, \code{bridge}, \code{tunnel}); \code{railway=level_crossing} (ways and nodes); \code{ford=*}; \code{hazard=*}, \code{hazard:*=*}; \code{traffic_sign=*}; \code{traffic_calming=*}; \code{crossing} / \code{highway=crossing}; \code{junction=roundabout|yes|circular}; \code{highway=construction} / \code{construction=*}; \code{natural=cliff|landslide}, \code{landslide=*}; access restrictions; animal-crossing signs (\code{hazard=animal\_crossing}, \code{traffic\_sign=animal\_crossing}); \code{winding\_road=yes} or \code{hazard=winding\_road}; \code{maxheight}/\code{maxweight} barriers. Tag values that have no precise mapping remain unknown; no hazard is invented from a missing tag.
+  \item \textbf{Geometry-derived hazards:} sharp bends and hairpins from classified curves (\code{INFERRED}), consecutive bends from curve sequences, sudden curvature changes where curvature changes by more than a factor of three between adjacent curves separated by at most 40\,m, and descents before sharp curves when elevation is known.
+  \item \textbf{Elevation-derived hazards:} steep descents, steep climbs, abrupt gradient changes, winding mountain-road context.
+\end{enumerate}
+
+Corridor matching: route samples (every 20\,m) are assigned to the nearest OSM way whose direction agrees within $45^\circ$ (or $135^\circ$ on two-way roads) and whose lateral distance is within 30\,m. Runs of samples assigned to the same way produce route intervals for that way; hazards mapped on a way apply to those intervals. A spatial grid index over way segments keeps matching near-linear.
+
+\subsection{Map matching and route tracking}
+
+The map matcher tracks the vehicle along the planned route. Each GPS fix provides position, accuracy $\sigma$, speed and heading. Candidate positions are projections onto the route polyline restricted to a window around the previous progress $s_{k-1}$ (reachable within speed-derived distance plus uncertainty). The selected candidate minimises a cost
+\begin{equation}
+C = \frac{(d_\perp)^2}{2\sigma^2} + \lambda_h \cdot \min(|\Delta\psi|, 180^\circ)^2/90^2 + \lambda_c \cdot \frac{(\Delta s - v\Delta t)^2}{2\sigma_s^2}
+\end{equation}
+within the window, with heading weight $\lambda_h$ reduced at very low speed where heading is unreliable. Confidence combines lateral offset relative to accuracy, heading agreement and continuity, with a decay in tunnels/GPS gaps using dead reckoning along the route from the last speed. States: \code{ON\_ROUTE}, \code{DEGRADED} (dead reckoning or low confidence) and \code{OFF\_ROUTE}. Off-route is declared only after at least three consecutive fixes with lateral distance above $\max(30\,\text{m}, 2.5\sigma)$ while moving, with hysteresis; this avoids false recalculations on parallel service roads or at roundabouts. When off-route is confirmed the navigation session recalculates the route, starts a new route generation and cancels obsolete pending announcements.
+
+\subsection{Predictive announcement scheduling}
+
+Every detected curve must be spoken when the vehicle follows the route, at every verbosity level. Verbosity changes the number of stages and the amount of phrasing, never the existence of the announcement.
+
+\subsubsection{Stages and timing}
+Each curve is assigned required stages from its category and the verbosity setting (Table~\ref{tab:stages}). Stage trigger: at each vehicle-state update, the distance $d$ to curve entry is compared with a dynamic lead distance
+\begin{equation}
+D_{\text{lead}}(v) = \operatorname{clamp}\big(v \cdot t_{\text{stage}} \cdot \alpha_{\text{early}},\; D_{\min,\text{stage}},\; D_{\max,\text{stage}}\big),
+\end{equation}
+where $v$ is current speed (m/s), $t_{\text{stage}}$ is the stage's time-to-entry (e.g.\ 14\,s early, 6\,s intermediate, 3.5\,s immediate), $\alpha_{\text{early}}$ is the user's early-warning sensitivity and $D_{\min},D_{\max}$ keep announcements meaningful at low and high speed. A stage fires when $d \le D_{\text{lead}}$ and $d > -10$\,m. The distance spoken is the rounded remaining distance at trigger time (nearest 50\,m above 200\,m, nearest 25\,m between 100 and 200\,m, nearest 10\,m below 100\,m, minimum 10\,m; ``agora''/``now'' below 35\,m).
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Category} & \textbf{MINIMAL} & \textbf{NORMAL (default)} & \textbf{DETAILED} \\
+\midrule
+\code{VERY_SLIGHT} & APPROACH & APPROACH & EARLY, APPROACH \\
+\code{SLIGHT} & APPROACH & APPROACH & EARLY, APPROACH \\
+\code{MODERATE} & APPROACH & EARLY, APPROACH & EARLY, APPROACH, COMPLETION \\
+\code{SHARP} & APPROACH (advance, 12\,s) & EARLY, IMMEDIATE & EARLY, INTERMEDIATE, IMMEDIATE, COMPLETION \\
+\code{VERY_SHARP} & APPROACH (advance, 14\,s, slow-down advice) & EARLY, IMMEDIATE (slow-down advice) & EARLY, INTERMEDIATE, IMMEDIATE, COMPLETION \\
+\bottomrule
+\end{tabular}
+\caption{Required announcement stages per curve category and verbosity. APPROACH is the baseline advance announcement present in every row.}
+\label{tab:stages}
+\end{table}
+
+\subsubsection{Guarantees, sequences and deduplication}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{No missed curve:} if the next required stage has not fired when $d \le 60$\,m (e.g.\ GPS jump, app start mid-curve, queue backlog), a catch-up utterance at immediate priority is emitted for that curve before entry. A curve can therefore never pass unannounced while the vehicle follows the route. When the vehicle starts within a curve, an immediate utterance announces the current curve.
+  \item \textbf{Deduplication:} delivered and queued stage keys \code{(routeGeneration, curveId, stage)} are recorded in a set. Progress regression below 20\,m (GPS jitter) does not reset announcements; only a route change or explicit session restart clears them.
+  \item \textbf{Sequences:} when a curve's first announcement fires and the next curve lies within the sequence gap (S-curve/reverse curve), the wording adds the second curve's direction (``\emph{seguida de outra à esquerda}''); the second curve then receives its own stage announcement phrased as ``\emph{Segue-se outra curva à esquerda}'' so both curves retain their identity and both are explicitly announced. A sequence of four or more curves in 800\,m may be summarised first (``Sequência de quatro curvas consecutivas nos próximos 800 metros''), but the summary does not mark the individual curves as announced. After the last curve of a sequence, a COMPLETION utterance is added at DETAILED verbosity or when the sequence has at least three curves in NORMAL verbosity.
+  \item \textbf{Hazards:} each enabled hazard category is announced once per hazard per route generation at a severity-dependent lead (HIGH: 12\,s / min 250\,m; MEDIUM: 8\,s / min 150\,m; LOW: 6\,s / min 100\,m). For interval hazards the announcement happens at the start of the interval and the wording includes the duration when useful (``durante os próximos 700 metros'').
+  \item \textbf{Navigation maneuvers:} announcements at adaptive distances derived from speed (e.g.\ 800\,m/400\,m/150\,m highway-style scaling) with the standard priorities below.
+\end{itemize}
+
+\subsubsection{Priorities and speech queue}
+Priority levels, highest first: \code{CRITICAL\_VEHICLE\_SAFETY}, \code{IMMEDIATE\_ROAD\_HAZARD}, \code{UPCOMING\_SHARP\_CURVE}, \code{NAVIGATION\_MANEUVER}, \code{MODERATE\_CURVE}, \code{SLIGHT\_CURVE} (also used for very slight curves, which precede informational updates), \code{INFO\_VEHICLE\_UPDATE}. \code{AnnouncementQueue} orders pending utterances by priority, then deadline, then creation sequence. Informational vehicle messages never pre-empt road warnings. When the queue is congested, obsolete lower-priority utterances whose target lies behind the vehicle are removed, except that curve announcements are never discarded: they are converted to the catch-up form. Speech overlap is prevented by a single-consumer speaker; when the route generation changes, all queued utterances with the old generation are cancelled and a currently spoken obsolete utterance may be interrupted through the audio focus/speaker handle. After temporary audio interruptions (phone call, another prompt) the speaker resumes with the next pending item.
+
+\subsection{Conservative speed awareness}
+
+No target speed is ever announced. A qualitative warning model selects wording (``reduza progressivamente'') for sharp/very sharp curves and for sharp curves following steep descents. Internally, an advisory upper bound is computed only to validate warning severity and never displayed as a recommendation:
+\begin{equation}
+v_{\text{adv}} = \sqrt{a_{\text{lat,cons}} \cdot R_{\min}}, \qquad a_{\text{lat,cons}} = 1.5\,\text{m/s}^2 \;\text{(asphalt)} \;\text{or}\; 0.6\,\text{m/s}^2 \;\text{(unpaved)},
+\end{equation}
+never exceeding the posted limit when known, rounded down to 10\,km/h, and flagged as low-confidence when road surface, banking or width are unknown. It is subordinate to posted limits and driver judgement. The application never controls the vehicle.
+
+%======================================================================
+\section{Interfaces between subsystems}
+%======================================================================
+
+\begin{lstlisting}
+// core:geo
+class LocalTangentPlane(origin: GeoPoint) { fun toLocal(p): LocalPoint; fun toGeo(p): LocalPoint }
+object GeoMath { fun haversineMeters(a,b); fun initialBearingDegrees(a,b); fun projectOnSegment(...) }
+class Polyline(points) { fun resample(spacingM): List<ResampledPoint>; fun lengthMeters(); fun pointAt(s) }
+
+// curve-analysis
+class CurveAnalyzer(config) { fun analyze(geometry: RoadGeometry, context: CurveContext = CurveContext()): CurveAnalysisResult }
+data class CurveAnalysisResult(curves: List<CurveSegment>, sequences: List<CurveSequence>)
+
+// hazard-analysis
+class OsmTagExtractor { fun attributes(tags: RoadTags): RoadAttributes; fun hazards(element): List<Hazard> }
+class ElevationProfileAnalyzer { fun analyze(samples): ElevationAnalysis }
+class HazardDetector { fun fromCurves(curves, sequences): List<Hazard>; fun fromElevation(...): List<Hazard>; fun merge(...) }
+
+// road-analysis
+class RouteAnalyzer(curveAnalyzer, hazardDetector) {
+  fun analyze(request: RouteAnalysisRequest): RouteAnalysis   // pure, deterministic
+}
+data class RouteAnalysisRequest(routeId, geometry, corridor: OsmCorridor?, elevation: List<ElevationSample>?, ...)
+
+// driving-copilot
+class CopilotEngine(config: CopilotConfig) {
+  fun onRoute(analysis: RouteAnalysis, routeGeneration: Long)
+  fun onVehicleState(state: CopilotVehicleState): List<SpeechRequest>  // newly scheduled
+  fun drainNext(): SpeechRequest?                                        // priority queue consumer
+  fun onSpeechFinished(requestId: Long, completed: Boolean)
+  val snapshot: StateFlow<CopilotSnapshot>
+}
+
+// routing / core:network
+interface RoutingProvider { suspend fun route(req: RouteRequest): Result<RouteResponse> }
+interface PlaceSearchProvider { suspend fun search(query, limit): Result<List<Place>> }
+interface CorridorProvider { suspend fun corridor(geometry, radiusM): Result<OsmCorridor> }
+interface ElevationProvider { suspend fun elevations(points: List<GeoPoint>): Result<List<Double?>> }
+
+// core:vehicle / obd
+interface ElmTransport { suspend fun open(); suspend fun write(data: ByteArray); suspend fun read(timeoutMs): ByteArray?; suspend fun close() }
+class Elm327Client(transport, clock) { suspend fun initialize(): AdapterInfo; suspend fun query(pid): ObdResult; suspend fun readDtcs(kind); ... }
+interface ObdGateway { val connectionState: StateFlow<ObdConnectionState>; suspend fun connect(adapter); suspend fun disconnect();
+  suspend fun readParameter(id): TelemetrySample; suspend fun readSupportedParameters(): Set<ParameterId>;
+  suspend fun readTroubleCodes(kind): List<Dtc>; suspend fun clearTroubleCodes(): Boolean; suspend fun monitorStatus(): MonitorStatus }
+
+// navigation
+class RouteTracker(route, steps) { fun onFix(fix): RouteProgress; fun onLoss(...) }
+class RouteSimulator(route) { fun advance(dtSeconds): LocationFix; var speedKmh }
+
+// telemetry / vehicle-health / tts
+class TelemetryRepository(...) { val samples: StateFlow<Map<ParameterId, TelemetrySample>>; val speed: StateFlow<SpeedState> }
+class HealthMonitor(...) { fun evaluate(sample): List<HealthAlert> }
+interface SpeechSynthesizer { suspend fun speak(request: SpeechRequest): SpeakResult; fun stop(); val state: StateFlow<TtsState> }
+\end{lstlisting}
+
+%======================================================================
+\section{Android Auto design}
+%======================================================================
+
+\begin{enumerate}[leftmargin=1.4em]
+  \item \code{RoadCopilotCarAppService} declares category \code{androidx.car.app.category.NAVIGATION}; manifest permissions \code{androidx.car.app.NAVIGATION\_TEMPLATES} and \code{androidx.car.app.ACCESS\_SURFACE}.
+  \item The session creates one navigation screen hosting a \code{NavigationTemplate}. Active guidance calls \code{NavigationManager.navigationStarted()} and updates a \code{Trip} with remaining time, remaining distance and ETA at each state change; when navigation ends it calls \code{navigationEnded()}. \code{onStopNavigation} from the host stops guidance.
+  \item The map surface is rendered by our own canvas renderer (\code{NavSurfaceRenderer}) from real route geometry: simplified route polyline, travelled portion, vehicle marker with heading, next-curve marker and label, next-hazard marker, next maneuver arrow, speed with source, and a 24\,dp-or-larger next-curve text. It honours the visible area rectangle provided by \code{onVisibleAreaChanged}, follows the host dark/light mode and keeps the OpenStreetMap attribution visible. No tiles are bundled or fetched in the car surface; it is a navigation overview drawn from real geometry.
+  \item Data reach the car through \code{CarNavigationBridge}, a process-local \code{StateFlow<CarNavigationState>} updated by the phone coordinator. Voice output uses the same TTS engine and audio focus manager as the phone; navigation guidance uses the audio usage \code{USAGE\_ASSISTANCE\_NAVIGATION\_GUIDANCE}.
+  \item In-context \code{Alert}s are shown for high-severity hazards when a \code{NavigationTemplate} is active. Telemetry shown on the car is limited to permitted content (speed, RPM, coolant temperature, fuel level, key warnings) in the navigation info and alerts; full dashboards remain in the phone app.
+  \item When no navigation is active the template shows a short waiting message; destination entry while driving is not offered in the car (Android Auto restricts text input), consistent with driving-safety rules.
+\end{enumerate}
+
+%======================================================================
+\section{Persistence, offline and privacy}
+%======================================================================
+
+\subsection{Room database}
+
+Entities: \code{vehicles}, \code{vehicle\_profiles}, \code{obd\_adapters}, \code{telemetry\_samples} (indexed by vehicle+timestamp and trip+parameter+timestamp), \code{diagnostic\_codes}, \code{diagnostic\_sessions}, \code{trips} (including a simplified track JSON for later map rendering), \code{trip\_events}, \code{trip\_curve\_records}, \code{routes}, \code{road\_segments}, \code{curve\_segments}, \code{hazards}, \code{offline\_regions}, \code{voice\_announcements}, \code{vehicle\_health\_alerts}, \code{maintenance\_notes}, \code{obd\_connection\_events}. User preferences live in DataStore. High-frequency telemetry has configurable retention (default 7 days) and a periodic cleanup; trip reports are retained independently. Database schema versioning is explicit: version 2 includes a real \code{MIGRATION\_1\_2} (adds \code{trips.notes}); future changes must add migrations and schema tests.
+
+\subsection{Offline architecture}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Offline route snapshots} are complete and genuinely offline: saving a route stores its geometry, steps, matched OSM road segments, analysed curves, hazards, elevation profile, and metadata in Room. Navigation, map matching, curve/hazard announcements, TTS (with an installed offline voice) and trip recording work without any network from the snapshot.
+  \item \textbf{Offline regions} are managed by \code{OfflineRegionManager} with WorkManager workers. A region stores a bounding box, name, optional tile download (only when the configured \code{TileSource} has \code{offlineDownloadAllowed = true}; default sources are not offline-downloadable and the UI explains why) and optional road corridor data (Overpass query stored locally as JSON). When the device is offline, the app attempts to obtain the corridor for the planned route from downloaded regions before falling back to geometry-only analysis with clearly labelled missing attributes. Tiles are written atomically to region directories with progress, byte accounting, update and delete operations.
+  \item \textbf{Offline routing} without a local routing engine is not supported: OSRM and Valhalla are server-side engines. The app states this explicitly when offline and offers saved routes instead. Bundling a native routing engine is documented as future work and was deliberately not replaced by fabricated routing.
+  \item \textbf{Elevation offline} is limited to profiles cached in saved route snapshots; regions do not pre-download elevation grids.
+\end{itemize}
+
+\subsection{Privacy and security}
+
+Location and telemetry are sensitive. Processing and storage are local-first. External requests are limited to the minimum needed for features the user invokes: route calculation (origin/destination sent to the configured routing provider), explicit place search (query sent to the configured geocoder), corridor extraction for the route (route geometry sent to Overpass), optional elevation queries (sampled points sent to the elevation provider) and tiles for the visible map viewport. No telemetry, trip data, identifiers or analytics are transmitted anywhere. Users can disable online enrichment, switch endpoints, export trips and delete history; retention is configurable. API keys are not embedded; endpoints that need keys can be configured via build-time properties or user settings and are excluded from logs. Logs never contain VINs, coordinates histories or personal data.
+
+%======================================================================
+\section{Limitations and safety constraints}
+%======================================================================
+
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Curvature accuracy depends on map geometry.} OSRM/Valhalla geometries are simplified polylines derived from OSM. Short radius hairpins may be under-sampled; small curves can be smoothed away by the provider. The engine works on whatever geometry is delivered and records confidence; research or integration of full-fidelity OSM node geometry per way is future work.
+  \item \textbf{Hazard coverage is incomplete by nature.} OSM tagging is voluntary: missing tags mean unknown, not safe. Inferred hazards (geometry, gradient) are marked as inferred and use cautious wording. Blind bends are never inferred unless a reliable mapping supports them. Roadworks, temporary hazards, weather-driven conditions, and live traffic are not available in this version.
+  \item \textbf{Speed limits.} Only explicitly mapped \code{maxspeed} values on matched OSM ways are used; implicit limits are not guessed. When no match exists the limit is shown as unknown.
+  \item \textbf{Elevation.} SRTM 30\,m data has vertical error and misses fine-grained gradients; gradients are filtered and announcements use conservative thresholds. Offline regions do not include elevation.
+  \item \textbf{OBD-II.} ELM327 clones vary widely; some ignore commands or have unstable Bluetooth stacks. Manufacturer-specific parameters (transmission temperature, tire pressures, oil pressure, ABS/ESP, battery SoC, EV data, gear) are only available through explicit make-specific extensions; generic OBD-II exposes none of them, and the app shows them as unavailable rather than inventing values. Connection quality depends on adapter and vehicle. Authorization and safety: the driver must not interact with the phone while driving; settings are not reachable from Android Auto while driving.
+  \item \textbf{Consumption estimates.} Instantaneous consumption from MAF uses assumed stoichiometric AFR and fuel density (petrol 14.7/745\,g/L, diesel 14.5/832\,g/L); it is an estimate, labelled as such. Range and cost are estimates.
+  \item \textbf{Android Auto distribution.} Google Play requires a declared app category and compliance review for Car App Library apps; sideloading works for development. The surface renderer is a schematic map, not a full vector tile map like the phone experience.
+  \item \textbf{Offline tiles and routing.} See Section~8.2. The default vector basemap requires network; downloaded tile regions only work with explicitly offline-permitted tile sources. There is no embedded offline routing engine.
+  \item \textbf{TTS.} European Portuguese requires a TTS engine and voice installed on the device. If no pt-PT voice exists, the engine reports the missing language to the user instead of silently using another language; offline TTS depends on the installed engine's offline voices.
+  \item \textbf{No ADAS claims.} Announcements are advisory and may be delayed or wrong. The application does not replace attention, posted signs or the driver's judgement and never controls the vehicle.
+\end{enumerate}
+
+%======================================================================
+\section{Implementation phases and deliverables}
+%======================================================================
+
+\begin{longtable}{@{}p{0.6cm}p{3.3cm}p{7.2cm}p{4.4cm}@{}}
+\toprule
+\textbf{Ph.} & \textbf{Name} & \textbf{Deliverables} & \textbf{Verification} \\
+\midrule
+\endhead
+0 & Inspection and specification & Repository/SDK inspection, external requirement research, this document, progress file & Document compiles with pdflatex \\
+1 & Android foundation & Gradle multi-module build, version catalog, Compose design system, Hilt, navigation shell with 8 sections, Room database, DataStore settings, core utilities & \code{assembleDebug}, unit tests of settings/db where feasible \\
+2 & Mapping and navigation & MapLibre map, GeoJSON overlays, Nominatim search, OSRM + Valhalla providers, route preview, location provider, map matching, route tracker, recalculation, foreground navigation service & Parser tests, map-matching/simulator tests, build \\
+3 & Road geometry engine & Projection, resampling, Savitzky--Golay smoothing, curvature estimators, segmentation, classification, shapes, sequences; synthetic geometry test suite & Unit tests on 12+ synthetic geometries \\
+4 & Hazard analysis & OSM tag extractor, corridor matching, explicit and inferred hazards, dedup, elevation/gradient analysis and hazards, route analyzer with cache & Tag extraction, gradient, hazard tests \\
+5 & Predictive voice copilot & TTS engine, audio focus, messages pt-PT/en, multi-stage scheduler, sequences, priority queue, dedup, catch-up guarantee, navigation maneuver announcements; acceptance simulation & Scheduler tests incl.\ every-curve-spoken simulation, queue/priority tests \\
+6 & OBD, telemetry & core:vehicle PID registry/parsers/DTC, ELM327 client, Bluetooth Classic + BLE transports, mock adapter, polling scheduler, telemetry repository, speed source manager, fuel model, dynamics, persistence & Protocol, parser, DTC, polling, speed source, fuel tests \\
+7 & Vehicle dashboard & Driving, engine, fuel, performance, tire dashboards; configurable widgets; unit settings & Build + state mapping tests \\
+8 & Vehicle health & DTC read/clear with confirmation, explanations, readiness, health monitor thresholds, alerts history, vehicle profiles, sessions & DTC decoding, health threshold tests \\
+9 & Driving analytics & Trip recording, event detection, curve analytics, trip reports, history, comparison, track map & Event/curve analytics/report tests \\
+10 & Android Auto & CarAppService, session, NavigationTemplate, SurfaceCallback renderer, NavigationManager, Trip updates, alerts, bridge & Pure renderer/state tests; manifest/API validation in build; hardware test outstanding \\
+11 & Offline & Region manager, WorkManager downloader, tile store, road corridor JSON store, saved route snapshots, cached offline analysis & Tile math/downloader tests, offline route reuse test \\
+12 & Optimization and release & Baseline profile not required; startup and analysis timing documented; release build; installation/user documentation; final test pass & \code{assembleRelease}, all tests, docs \\
+\bottomrule
+\end{longtable}
+
+%======================================================================
+\section{Testing strategy}
+%======================================================================
+
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Unit tests (JVM, always run without a device):} geodesy and projection, polyline resampling/smoothing, curvature on analytic circles (radius recovery tolerance), classification thresholds, hairpins, S-curves/reverse curves, tightening/opening curves, noisy geometry rejection, incomplete geometry; OSM tag parsing; hazard extraction and dedup; gradient/steep/abrupt detection; route analysis offsets and caching; map matching on straight/parallel/intersection/off-route/GPS-loss scenarios; route simulator; announcement scheduling for every category and verbosity; the mandatory acceptance simulation (every curve on a simulated route generates a spoken announcement, including very slight curves and route-start-inside-curve cases); duplicate prevention under GPS jitter; priority ordering and cancellation; message generation in pt-PT and en; ELM327 response parsing for CAN and legacy frames, errors and malformed input; PID conversions verified against SAE J1979 formulas; DTC decoding for CAN/legacy and generic/knowledge-base explanations; speed source fallback and discrepancy; fuel calculations; trip event detection and report aggregation; offline tile math.
+  \item \textbf{Synthetic geometry dataset} is defined in test code: straight, very slight (R=600), slight (R=300), moderate (R=150), sharp (R=65), very sharp (R=30), hairpin (R=16, 175$^\circ$), S-curve, reverse curve, compound/tightening spiral, opening, noisy straight, noisy curve, 2-point incomplete geometry.
+  \item \textbf{Integration-style JVM tests:} simulated end-to-end navigation (route geometry + synthetic OSM corridor + elevation profile + simulated vehicle moving along the route + copilot + fake speaker + trip recorder) verifying announcements, hazard calls, progress and report values; routing JSON fixtures parsed; Overpass/Nominatim fixtures parsed with fake HTTP client.
+  \item \textbf{Android checks:} \code{assembleDebug}, \code{assembleRelease}, unit tests, lint critical errors. Room schema and Android Auto templates cannot be fully exercised without instrumentation/emulator; this is recorded honestly in the progress file.
+  \item \textbf{Hardware tests (procedure documented, hardware not available in build environment):} real Android phone, Bluetooth OBD-II adapter on multiple vehicles, Android Auto head unit/desktop head unit, GPS simulation, recorded drives. The mock OBD adapter, route simulator and builder tools make the full application testable without a vehicle.
+  \item \textbf{Safety scenarios:} GPS loss and recovery, wrong map match near parallel roads, stale telemetry, unsupported PIDs, OBD disconnection/reconnection, audio focus interruption, simultaneous hazards, route recalculation during speech, missing road attributes, process recreation during navigation, background restrictions.
+\end{itemize}
+
+%======================================================================
+\section{Development tools}
+%======================================================================
+
+Developer mode (protected by an explicit setting) exposes: route simulator with adjustable simulated speed, pause/step and GPS dropout injection; mock OBD adapter producing clearly labelled simulated telemetry; TTS test and voice diagnostics; announcement scheduler log; curve/hazard analysis debug overlay on the map with colour-coded curve boundaries, radii and confidence; route analysis diagnostics (point counts, timing, provenance, missing data). Developer tools are the only place where simulated values exist, and every simulated value carries \code{TelemetrySource.SIMULATION} or a test-only source so it cannot be mistaken for real vehicle data.
+
+%======================================================================
+\section{Document map}
+%======================================================================
+
+The following documents describe the actual implementation and are updated as the project evolves:
+\code{ARCHITECTURE.tex}, \code{ROAD\_GEOMETRY\_ANALYSIS.tex}, \code{CURVE\_CLASSIFICATION.tex}, \code{HAZARD\_DETECTION.tex}, \code{PREDICTIVE\_TTS.tex}, \code{OBDII\_INTEGRATION.tex}, \code{VEHICLE\_TELEMETRY.tex}, \code{VEHICLE\_HEALTH.tex}, \code{ANDROID\_AUTO\_INTEGRATION.tex}, \code{OFFLINE\_NAVIGATION.tex}, \code{PERFORMANCE\_ANALYSIS.tex}, \code{TESTING\_STRATEGY.tex}, \code{OFFLINE\_MAP\_MANAGEMENT.tex}, \code{GEAR\_SHIFT\_ADVISOR.tex}, \code{DRIVING\_PROFILES.tex}, \code{ENGINE\_OPERATING\_MODEL.tex}, and the living progress record \code{IMPLEMENTATION\_PROGRESS.md}.
+
+%======================================================================
+\section{Extended scope: complete offline maps, gear advisor and driving profiles}
+\label{sec:extended}
+%======================================================================
+
+The following capabilities were added to the scope after the first specification revision and are integrated into the same architecture, data model and user experience. Section~\ref{sec:extended} is normative together with the earlier sections; where an earlier simplification conflicts with this section, this section wins. Two additional pure-JVM modules were added: \code{offline-router} (OSM graph construction, on-device A* routing, graph codec with checksum) and \code{gear-advisor}; and a third, \code{driving-profile}, holds the central configuration model and policy engine. The module count is therefore 26.
+
+\subsection{Complete offline map download manager}
+
+\paragraph{Region selection.} Users can search for a country or city (Nominatim with a bounding box, explicit search only), pick an arbitrary rectangular area on a map, or download a corridor along a planned route with a configurable buffer width. Multiple regions and additional areas can be downloaded at any time. The UI displays the selected area, estimated size, available device storage, progress, tile count, road segment count and an estimated duration derived from measured throughput.
+
+\paragraph{Contents of a region package.}
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Map rendering:} vector tiles, style, glyphs and sprites are downloaded for the region's zoom pyramid through MapLibre's offline region mechanism (style pack + tile pyramid), honouring the provider's offline policy. OpenFreeMap's current terms permit user-initiated offline downloads of at most 3{,}000 tiles and 50\,MB per download with at most four parallel requests and a unique User-Agent; the OpenFreeMap \code{TileSource} therefore declares these limits and the UI enforces them (estimated tile count per zoom range, size monitor, automatic pause on budget exhaustion). The OSM Foundation tile servers are never used. Other sources must declare \code{offlineDownloadAllowed=true} and their own limits.
+  \item \textbf{Road network and routing data:} the full OSM road network inside the region (or corridor) is downloaded from Overpass as OSM JSON (\code{out body geom}), stored gzip-compressed, integrity-protected with SHA-256, and compiled into a compact binary routing graph. The graph keeps nodes, directed edges with distance, speed, road class, name, geometry, one-way and access flags, and turn restrictions (from/ via/ to way relations). This is real road-network data: connectivity, speed limits, direction and access restrictions, turn restrictions and routing are available locally.
+  \item \textbf{Points of interest and facilities:} fuel stations, charging stations, parking, rest areas and other navigation facilities are extracted from the same OSM data together with place names and stored in the region package.
+  \item \textbf{Road Copilot data:} analysed road geometry, curves, hazards, elevation profile and their provenance are stored both per saved route and by corridor packages. When navigating from a saved route snapshot, all analysis is already local. When calculating a new offline route on a downloaded region graph, the geometry is analysed locally and hazards/attributes are derived from the locally stored OSM ways; elevation is known only where corridor elevation data was downloaded, otherwise gradients are explicitly unknown.
+  \item \textbf{Elevation:} corridor downloads include elevation samples (every 250\,m along the route, when an elevation provider is configured and online). Whole-region elevation grids are not downloaded; this limitation is documented.
+\end{enumerate}
+
+\paragraph{Offline routing engine.} Embedding Valhalla in an Android APK was investigated: Valhalla's routing core is C++ requiring cross-compiled native libraries and pre-built routing tiles and is not distributed as a maintained Android library; GraphHopper is Java but on-device PBF import has significant memory and time cost and is not packaged for Android. The project therefore implements a dedicated local routing engine in \code{offline-router}: an OSM-derived directed graph with edge splitting at junctions, A* search with a haversine/maximum-speed heuristic, state keys of \code{(node, incoming way)} so turn restrictions are enforceable, support for one-way roads, access restrictions and profile-dependent edge filtering (car; avoid unpaved; avoid tolls) and speeds, alternative routes by penalising primary-route edges, route geometry reconstruction and localized turn-by-turn instructions. The router supports route calculation, one alternative, recalculation after deviation and offline corridor routing. Regional coverage is bounded by the downloadable area limits; very large country extracts are expected to be handled with self-hosted Overpass or pre-built region files and are documented as a practical limit.
+
+\paragraph{Download management.} A Room-backed queue of \code{OfflineDownloadTask} records (tile pack, road data, graph build, elevation, route snapshot) is executed with WorkManager: pause, resume, cancel, retry with backoff and persistent background execution. Each task records progress, status, retry count and timestamps. Regions store geographic bounds, data version, download date, last update, source, license, integrity status and status of map/routing/road-analysis data. Data is written to temporary files and atomically renamed only after SHA-256 validation; corrupted graphs are rejected rather than used. Duplicate regions (same area and source) are prevented. Regions can be updated (re-download with new data version), deleted with all files, and auto-updated on unmetered networks when the user enables it. Data older than 90 days is marked outdated and the UI warns before navigation; outdated data is never silently presented as current.
+
+\paragraph{Offline behaviour.} Without connectivity the app continues GPS tracking, guidance on saved or locally calculated routes, local road geometry analysis, curve and hazard announcements from local data, OBD telemetry, gear recommendations, trip recording and analytics. Online-only information (live search, traffic, fresh tiles, online elevation) is explicitly labelled unavailable. Core road analysis never depends on the network: corridor data comes from the route snapshot, a downloaded region, or is absent (geometry-only analysis with reduced attribute coverage recorded in provenance).
+
+\subsection{Intelligent gear shift advisor}
+
+\code{GearShiftAdvisor} is a pure, testable engine in module \code{gear-advisor}. It consumes a \code{VehicleOperatingState} (RPM, speed, throttle, engine load, coolant temperature, optional engine torque, current gear when reliably available, acceleration, timestamp, source validity) plus \code{RoadContext} (road gradient, upcoming curve with distance/category/direction, upcoming descent/climb, current driving profile, transmission state) and returns a \code{GearRecommendation} or no recommendation. It never commands the transmission.
+
+\paragraph{Vehicle configuration.} \code{VehicleConfig} describes engine type (petrol, diesel, hybrid, electric), transmission (\code{MANUAL}, \code{AUTOMATIC}, \code{DUAL\_CLUTCH}, \code{CVT}, \code{HYBRID}, \code{ELECTRIC}), displacement, maximum RPM (hard limiter, default 6{,}500 for petrol, 4{,}500 for diesel when unknown), recommended operating range, torque curve where known (piecewise linear), number of gears, gear ratios and final drive ratio where known, and optional user-validated data. Missing ratios or torque data switch the engine to a conservative estimation mode with lower confidence; recommendations never exceed the engine's safe RPM limit and predictions requiring unknown ratios are omitted, not guessed.
+
+\paragraph{Algorithm.} The advisor first verifies data validity (RPM present and plausible relative to speed and gear, current gear known for manual suggestions, sensors not stale; if RPM or speed is missing, no recommendation). It derives a normalized torque demand from throttle position, engine load and acceleration, and classifies the operating situation: idle/stationary, low-load cruise, acceleration, uphill, downhill, engine braking candidate, approaching curve, or overtaking-like demand. Desired RPM band comes from the active driving profile (economy vs.\ response weighting) intersected with the vehicle's recommended range and hard limits. For manual transmissions:
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Upshift} is proposed for sustained high RPM above the profile-dependent upper threshold with low-to-moderate load, and avoided under high load or uphill unless RPM approaches the upper safe limit. Predicted RPM after shifting is computed exactly when gear ratios are known: $n_{\text{pred}} = n \cdot (r_{\text{target}}/r_{\text{current}})$; without ratios the engine reports lower confidence and gives a qualitative suggestion only.
+  \item \textbf{Downshift} is proposed when RPM falls below the efficient range under load, or when engine braking is useful for an upcoming descent or sharp curve. Predicted RPM after downshift must stay below the hard RPM limit minus a safety margin, otherwise the downshift is rejected. A downshift is not proposed merely because the vehicle is decelerating in a normal braking situation, and never during a demanding cornering manoeuvre (inside a curve whose entry has been passed) --- the advisor prepares gears \emph{before} the curve.
+  \item Upshift candidates must not drop RPM below the engine's lugging limit; when predicted RPM is unknown, upshifts require higher confidence based on load and acceleration.
+\end{itemize}
+Transmission-specific behaviour: automatic transmissions identify high-load/low-RPM lugging conditions and provide advice instead of gear commands, with target-gear suggestions only when current gear is reliably exposed and the profile permits; CVTs advise on throttle/engine-braking behaviour; dual-clutch transmissions use the manual logic in sequential mode only when gear is reported; EVs and hybrids in pure-electric mode never receive shift suggestions and instead show energy/regeneration efficiency advice based on motor power, state of charge and consumption.
+
+\paragraph{Stability.} Recommendations pass through hysteresis and persistence filters: a new recommendation must be held across at least two consecutive valid evaluations, must differ from the current suggestion or be expired by cooldown (configurable, defaults: 2 evaluations, 4\,s cooldown, RPM dead-band), and rapid alternation between up and down is suppressed. Each recommendation records \code{recommendationType}, current/suggested gear, current and predicted RPM, speed, engine load, confidence, localized reason, profile id, associated curve id and timestamp in the \code{GearRecommendation} table. Actual gear changes observed through the gear parameter produce \code{GearShiftEvent} rows linked to the preceding recommendation.
+
+\paragraph{Voice output.} Recommendations are spoken only when appropriate (not while a higher-priority hazard/curve warning is pending), at a dedicated priority below navigation/curve warnings and above informational updates, with per-category cooldowns so the driver is not flooded.
+
+\subsection{Driving profiles and central profile engine}
+
+\code{driving-profile} defines \code{DrivingProfile(profileId, name, description, profileType, configuration, isBuiltIn, createdAt, updatedAt)} where \code{configuration} is a single immutable model grouped into \code{curveAnnouncementSettings}, \code{hazardAnnouncementSettings}, \code{voiceSettings}, \code{gearShiftSettings}, \code{engineOperatingPreferences}, \code{fuelEfficiencyPreferences}, \code{drivingAnalyticsSettings}, \code{routePreferences} and \code{dashboardSettings}. Built-in profiles (Table~\ref{tab:profiles}) are immutable presets; users can duplicate them into custom profiles with bounded edits; built-ins cannot be deleted. Custom profiles are bounded by \code{ProfileBounds}: minimum curve lead times and distances, verbosity floor, allowed speech-rate range, RPM band within engine limits, sensitivity ranges; safety-critical hazard announcements and complete curve announcement coverage cannot be disabled by any profile or custom setting.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lXXX@{}}
+\toprule
+\textbf{Profile} & \textbf{Anticipation} & \textbf{Verbosity} & \textbf{Gear / engine bias} \\
+\midrule
+Smooth & earlier than Normal (factor 1.15), gentle phrasing & reduced (still every curve) & early upshift bias, economy band, smooth advice \\
+Defensive & earliest (factor 1.35), maximal hazard coverage, earliest descent warnings & most detailed permitted & conservative, engine-braking preparation, margin-rich downshifts \\
+Normal & baseline (factor 1.0) & standard stages & balanced band \\
+Dynamic & responsive timing (factor 0.9, still at least minimum safety lead), concise & concise early/immediate stages & higher RPM band, more responsive downshift threshold, never above hard limits or speed limits \\
+Custom & user-defined within bounds & user-defined & user-defined within bounds \\
+\bottomrule
+\end{tabularx}
+\caption{Built-in driving profiles and how they parameterise every subsystem.}
+\label{tab:profiles}
+\end{table}
+
+\code{DrivingProfileEngine} resolves the active profile into the concrete policies used by other modules: \code{CopilotConfig} (lead-time factor, stage policy, hazard distance multiplier, verbosity, sequence phrasing), \code{CurveAnalysisContext} thresholds (entry/exit radius limits unchanged; sequence gap windows and difficulty modifiers can be tightened by Defensive/relaxed by Dynamic without changing physical category thresholds), \code{GearShiftPolicy}, analytics thresholds (harsh braking/acceleration/cornering sensitivities) and dashboard density. Switching profile during navigation updates active configuration immediately, reschedules not-yet-delivered announcement stages under the new lead policy without repeating already delivered stages and without losing route progress, updates gear policy and dashboard, and appends a \code{trip\_profile\_segments} record. The active profile id is persisted in DataStore; custom profiles live in Room. Trip analytics aggregates per-profile statistics (fuel consumption, fuel used, average RPM, high-RPM time, gear changes, recommended changes, average speed, event counts, curve approach metrics, duration) and presents comparisons only with sample-size caveats.
+
+\subsection{Additional data models and migrations}
+
+New Room tables: \code{offline\_regions} (extended with data version, source, license, statuses, integrity, bounds, size, timestamps), \code{offline\_download\_tasks}, \code{driving\_profiles}, \code{gear\_recommendations}, \code{gear\_shift\_events}, \code{trip\_profile\_segments}. Existing tables gain columns: \code{trips.active\_profile\_id}, \code{trips.average\_rpm}, \code{trips.high\_rpm\_duration\_ms}, \code{trips.gear\_changes}, \code{trips.recommended\_gear\_changes}; \code{telemetry\_samples.profile\_id}; \code{trip\_events.profile\_id}. Migrations \code{MIGRATION\_1\_2} and \code{MIGRATION\_2\_3} are explicit SQL migrations included in the database builder. Indexes cover telemetry time/vehicle/trip queries, gear recommendation time and trip, offline tasks by region, profile segments by trip and time, and announcements by trip/time.
+
+\subsection{Extended testing and acceptance}
+
+Automated tests cover: bounding boxes, tile counting and budget enforcement, corridor generation, region download task state machine (pause/resume/cancel/retry), SHA-256 corruption detection, offline graph build and A* routing (shortest path, one-way, access restrictions, turn restrictions, alternatives, profile filtering, route geometry and instructions, snap-to-graph, disconnected destination), offline curve analysis on graph-derived geometry, region update/freshness rules; gear advisor for low RPM/high load, high RPM/low load, acceleration, cruise, uphill, downhill, engine braking, curve approach, overspeed rejection, missing ratios, invalid gear/RPM data, automatic and EV behaviour, predicted RPM mathematics, hysteresis; driving profiles configuration effects (Defensive increases anticipation, Smooth favours economy, Dynamic favour responsiveness while preserving safety floors, every profile announces every curve and keeps critical alerts, custom bounds enforcement); and integration simulations (profile switching mid-navigation, curve-aware gear advice, steep-descent advice, offline gear advice, OBD disconnection, TTS interruption, offline journey end-to-end). The final acceptance scenario of an offline journey with OBD telemetry, Defensive profile, curve/hazard announcements, gear recommendations and trip review is exercised in a JVM integration test with the route simulator and mock OBD gateway.
+
+\subsection{Advanced intelligence layer (eleven systems)}
+The extended application adds a pure-JVM \code{intelligence} module and an Intelig\^encia drawer section covering: Predictive Road Intelligence (250\,m/500\,m/1\,km/2\,km adaptive look-ahead, scenario classification and coherent sequence recommendations with advisory/legal separation and full per-curve announcement coverage), Personalised Driving Behaviour Learning (local per-vehicle/profile statistics, adaptive safe-clamped timing/gear/fuel advice, export/reset/exclude trips, no cloud), Weather and Environmental Hazard Prediction (Open-Meteo client + local cache with timestamps/staleness, hazard estimates with category/position/time/confidence/evidence/source and OBSERVED/FORECAST/INFERRED status, offline geometric fallback, severity/confidence/profile-aware non-repetitive voice), Predictive Vehicle Diagnostics (trends + DTC risks with cautious wording), Intelligent Route Planning (multi-criteria scoring per profile, learned fuel, safety guard, recommendation UI), Road Intelligence Memory (local recurring features/segments with recurrence/decay, suggestions, notes/delete), 3D Trip Recording \& Replay (throttled frames with GPS/route elevation, local 3D coordinates, markers, persisted replay and Compose perspective player), Vehicle Learning \& Calibration (gear/RPM relations, idle, shift points, fuel model, consistency check, confirmed-only apply), Confidence Engine (weighted data certainty, limiting factors, advisory gating), Predictive Context Engine (situation/risk/priorities/voice budget) and Co-driver Simulator (virtual drive through the real \code{CopilotEngine}, stats, 3D preview). Room schema 4 adds learning contributions/aggregates, calibration, weather cache, road memory, replay metadata/frames and predictive risks, plus \code{trips.excludedFromLearning}, through explicit \code{MIGRATION_3_4}. New DataStore settings control learning, weather, weather endpoint and cache validity. All outputs remain advisory and never weaken mandatory curve/safety announcements or legal limits. Full algorithms, data model, tests and limitations are in \code{docs/ADVANCED_INTELLIGENCE.tex}.
+
+\end{document}

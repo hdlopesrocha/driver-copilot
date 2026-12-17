@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Road Geometry Analysis}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Input}
+\code{CurveAnalyzer} consumes map-derived polyline geometry (OSRM/Valhalla route geometry, OSM way geometry or offline graph geometry). GPS traces are never used for curvature prediction.
+\section{Preprocessing}
+\begin{enumerate}
+\item Cumulative along-track distance uses haversine segment lengths (mean Earth radius 6\,371\,008.8 m).
+\item The polyline is uniformly resampled at 5\,m in a local tangent plane (equirectangular projection around the first point).
+\item Coordinates are smoothed by a Savitzky--Golay filter (window 7 samples, cubic). Coefficients come from the normal equations of the Vandermonde matrix; boundaries use one-sided window evaluation. A cubic polynomial is reproduced exactly by the filter.
+\end{enumerate}
+\section{Curvature estimation}
+Heading $\theta_i$ is computed from smoothed neighbours and unwrapped. The primary estimator is
+\[ \kappa_i = \frac{\mathrm{unwrap}(\theta_{i+w}-\theta_{i-w})}{s_{i+w}-s_{i-w}}, \quad w=3\ \text{samples (30 m span)}, \]
+converted from degrees to radians and divided by metres. Positive curvature is a right turn. A Menger circumcircle curvature of the points $(p_{i-k},p_i,p_{i+k})$ is computed for cross-validation; agreement between the two estimators contributes 45\% of the confidence score.
+\section{Segmentation}
+Core samples have $|\kappa| \ge 1/800\,\mathrm{m}^{-1}$; boundaries extend while $|\kappa| \ge 1/1000\,\mathrm{m}^{-1}$ with the same sign. Short dips up to 10\,m are bridged; opposite signs split curves. Candidates need at least $10^\circ$ total heading change and 15\,m length. Same-direction curves separated by at most 8\,m and $5^\circ$ are merged. Thresholds are configurable in \code{CurveAnalysisConfig}.
+\section{Measurements and confidence}
+Each \code{CurveSegment} stores offsets, entry/exit coordinates, direction, length, $\max|\kappa|$, minimum radius $1/\max|\kappa|$, effective average radius $L/|\Delta\theta|$, total heading change, shape, base and final category, confidence and provenance. Confidence $= (0.45\,A + 0.30\,C + 0.15\,L_f + 0.10\,S_f)\cdot P$ with agreement $A=\min(\kappa_{max},\kappa_{circle,max})/\max(\cdot)$, consistency $C=1/(1+0.75\,cv)$, length factor $L_f=\min(1,L/50)$, sample factor $S_f=\min(1,n/8)$ and provenance factor $P$ (1.0 synthetic, 0.95 OSM, 0.6 unknown).
+\section{Sequence relationships}
+Opposite-direction curves with gaps up to 30\,m form S-curves; up to 150\,m reverse curves; consecutive sharp curves within 150\,m form \code{CONSECUTIVE_SHARP}; runs of three or more with gaps up to 200\,m form \code{SEQUENCE}. Every curve stores \code{nextCurveId} and gap.
+\section{Limitations}
+Provider polylines are simplified; very short hairpins may be under-sampled. Smoothing has a 35\,m support, so features shorter than roughly two samples cannot be resolved. The engine cannot recover geometry absent from the map.
+\section{Test results}
+21 curve tests and 13 geometry tests pass, including analytic radius recovery from R=16\,m hairpins to R=600\,m sweeps, noisy-straight rejection, short/incomplete geometry handling and determinism. See \code{CurveAnalyzerTest} and \code{GeoTest}.
+
+\end{document}

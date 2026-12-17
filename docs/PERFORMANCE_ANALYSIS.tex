@@ -1,0 +1,27 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Performance Analysis}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Design measures implemented}
+\begin{itemize}
+\item Road geometry is resampled at 5\,m and analysed in $O(n)$ with fixed-size smoothing windows; curvature and segmentation use linear scans. Analyses are cached by a SHA-256 key of geometry, steps, corridor, elevation and configuration (\code{CachedRouteAnalyzer}, LRU 8 entries).
+\item Corridor matching uses a uniform spatial grid index (\code{SpatialGridIndex}) with 20\,m route sampling; candidates are restricted to nearby cells. Overpass queries simplify the route polyline to 40--50 points. Elevation requests are capped at 101 points (one provider batch).
+\item Curve/hazard persistence happens once per route or recalculation, not per GPS update. Navigation updates only feed the tracker, copilot and trip recorder.
+\item OBD polling polls only supported PIDs with per-parameter intervals, throttles at 60\,ms minimum, and scales intervals up to 6$\times$ when bus latency is high. Telemetry writes are batched (4\,s / up to 2000 queued) and throttled to one row per parameter per second.
+\item Map overlays use simple GeoJSON line/circle layers updated from the navigation state; no heavy custom rendering on the phone map.
+\item TTS runs in a single queue consumer; utterances are serialized by the speaker mutex; the announcement queue avoids duplicate work.
+\item Background downloads run through WorkManager (deferrable, backoff, unique work per region).
+\end{itemize}
+\section{Measured artifacts}
+No on-device CPU/memory/battery profiling was performed in this environment (no emulator or device run), so no performance improvement figures are claimed. Objective measurements available: all 168 JVM unit tests run in a few seconds on the build machine; the debug APK is 71.5\,MB (includes MapLibre native libraries for all ABIs, Compose debug runtime and AndroidX), and the unsigned release APK is 64.4\,MB with minification disabled. Release size can be reduced by enabling R8/resource shrinking and ABI splits/filters.
+\section{Known hot spots and future work}
+Long route geometries (hundreds of km) are analysed in a single pass with a single Savitzky--Golay smoothing pass over the whole polyline; chunked incremental analysis is future work. \code{RouteAnalysisCache} is in-memory only; persisted curve/hazard rows are stored in Room but not reloaded as an analysis cache. Offline region graph building loads all corridor ways into memory; very large regions will need streaming/binary import. Telemetry retention cleanup and trip retention cleanup are not scheduled periodically yet (manual cleanup available). Baseline Profiles/Macrobenchmark startup and frame timing were not added. OBD request/response latency tolerance and BLE buffering deserve profiling on real hardware.
+
+\end{document}

@@ -1,0 +1,27 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Hazard Detection}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Model}
+\code{Hazard} stores id, type, category (ROAD\_GEOMETRY, ELEVATION, INFRASTRUCTURE, ENVIRONMENTAL, ROAD\_SURFACE), severity, confidence, source, mapping status (EXPLICITLY\_MAPPED vs INFERRED), road id, point/end coordinates, route offset interval, related curve and raw attributes. Wording is derived from mapping status: explicit OSM facts use ``identified zone'' phrasing (e.g. ``zona com passagem de animais identificada''); inferred estimates never claim confirmed presence.
+\section{OSM extraction}
+\code{OsmTagExtractor} parses typed attributes (highway class, maxspeed with km/h and mph units, surface, smoothness, width including cm/ft, lanes, oneway including -1, incline, bridge, tunnel, junction, track type, access), leaving missing or unparseable values null. Implicit country speed limits, ``walk'', ``none'' and semicolon lists remain unknown. Explicit hazards come from \code{hazard=*}, \code{hazard:*=yes}, \code{traffic_sign} hazard values, \code{railway=level_crossing}, \code{ford=*}, \code{traffic_calming}, \code{natural=cliff|landslide}, \code{landslide=*}, narrow bridge (bridge with width $<5$\,m or one lane), narrow road (width $<4.5$\,m, HIGH below 3\,m), single-lane roads (excluding roundabouts), roundabouts/junctions, construction/roadworks, winding roads, gravel/unpaved/sand/mud/cobblestone surfaces, bad smoothness and soft track types. Nodes contribute level crossings, pedestrian crossings, traffic calming, fords, hazards and hazard-related signs.
+\section{Corridor matching}
+Route samples every 20\,m are matched to OSM ways within 35\,m using a spatial grid index. Cost combines lateral distance and heading error (0.25 per degree); direction must agree within 50$^\circ$, allowing reverse travel on two-way ways and respecting oneway=-1. Runs assigned to the same way become route intervals (merged across gaps $\le 25$\,m); way hazards are clipped to those intervals. Tagged nodes within 35\,m are projected onto the route as point hazards. Geometry-only analysis records \code{corridor_missing}.
+\section{Geometry and elevation hazards}
+\code{HazardDetector} creates SHARP\_BEND, HAIRPIN, CONSECUTIVE\_BENDS and SUDDEN\_CURVATURE\_CHANGE (adjacent curves within 40\,m whose curvature differs $\ge 3\times$) as INFERRED hazards. \code{ElevationProfileAnalyzer} median-filters samples (3-point, endpoints preserved), estimates gradient by least-squares regression over a $\pm 50$\,m window and detects sustained steep descents ($\le -6\%$, $\ge 150$\,m), steep climbs ($\ge +6\%$), abrupt gradient changes ($\ge 5$ percentage points between 100\,m windows), total ascent/descent, DESCENT\_BEFORE\_SHARP\_CURVE (mean approach gradient over the previous 300\,m) and MOUNTAIN\_ROAD. With fewer than three samples or under 20\,m span, elevation is unavailable and gradients remain unknown.
+\section{Deduplication}
+\code{HazardDetector.merge} collapses same-type hazards with overlapping intervals (tolerance 30\,m). Explicitly mapped data wins over inferred data, severity takes the maximum, intervals are united and attributes combined. Different types are never merged.
+\section{Test results}
+17 hazard tests pass (tag parsing, explicit hazards, node hazards, gradients, steep sections, abrupt changes, mountain roads, descent before sharp curve, dedup with provenance priority, corridor hazards). Route analysis tests verify the combined pipeline on a synthetic route with matched OSM ways, parallel-road rejection, elevation and geometry hazards.
+\section{Limitations}
+OSM hazard coverage is voluntary and incomplete. Blind bends are accepted only when explicitly tagged. Roadworks/traffic and weather-driven hazards are not live. Elevation data from SRTM 30\,m is coarse and requires filtering; offline regions do not pre-download elevation grids.
+
+\end{document}

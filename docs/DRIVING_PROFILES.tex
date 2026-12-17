@@ -1,0 +1,34 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Driving Profiles and Profile Engine}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Model}
+\code{DrivingProfile(profileId, name, description, profileType, configuration, isBuiltIn, createdAt, updatedAt)}. \code{ProfileConfiguration} groups immutable settings: \code{CurveAnnouncementSettings(leadTimeFactor, earlyWarningEnabled, completionEnabled, sequenceSummaryEnabled)}, \code{HazardAnnouncementSettings(distanceFactor, enabledCategories, steepDescentWarning, surfaceHazardEmphasis)}, \code{VoiceSettings(verbosity, speechRate, language, voiceName, earlyWarningSensitivity, highSeverityHazardRepeat)}, \code{GearShiftSettings(advisorEnabled, recommendationSensitivity, preferredRpmMin/Max, voiceEnabled, minPersistenceEvaluations, cooldownSeconds, rpmDeadband, engineBrakingAdvice)}, \code{EngineOperatingPreferences(economyWeight, responseWeight, upshiftEagerness, downshiftEagerness, rpmTargetOffsetFraction)}, \code{FuelEfficiencyPreferences}, \code{DrivingAnalyticsSettings(harsh braking/acceleration thresholds, cornering threshold, overspeed tolerance, high-RPM fraction)}, \code{RoutePreferences(profile, avoidTolls/Highways/Unpaved)} and \code{DashboardPreferences(density, showGearWidget, showRpmGauge, showFuelWidget, emphasizeRpm)}. All classes are \code{@Serializable} for persistence.
+\section{Built-in profiles}
+\begin{center}\begin{tabular}{@{}lllll@{}}\toprule
+Profile & Curve lead & Hazard factor & Verbosity & Gear / engine bias\\\midrule
+Smooth & 1.15 (sensitivity 1.15) & 1.05 & MINIMAL & economy 0.9, upshift 1.25, downshift 0.85, offset $-0.10$\\
+Defensive & 1.35 (sensitivity 1.35) & 1.35 & DETAILED, completion & upshift 0.85, downshift 1.20, offset 0.0\\
+Normal & 1.00 & 1.00 & NORMAL & neutral defaults\\
+Dynamic & 0.90 (no separate EARLY) & 1.00 & MINIMAL & economy 0.3, response 0.9, upshift 0.80, downshift 1.15, offset +0.15\\
+\bottomrule\end{tabular}\end{center}
+Smooth speech rate 0.98 and economy voice hints; Defensive rate 0.95 and more sensitive analytics thresholds; Dynamic rate 1.05, higher RPM emphasis and concise instructions. Dynamic never lowers hazard margins below 1.0, never disables essential hazards and never relaxes safety-related event thresholds; it never encourages illegal speed or aggressive driving.
+\section{Safety floors and sanitizer}
+\code{ProfileBounds} fixes allowed ranges (lead factor 0.85--1.50; hazard distance factor 0.90--1.60; early sensitivity 0.85--1.50; speech rate 0.70--1.40; gear sensitivity 0.70--1.40; upshift eagerness 0.70--1.40; downshift eagerness 0.70--1.50; RPM offset $-0.15$--$+0.25$; braking threshold 2--6\,m/s$^2$; acceleration threshold 1.5--5\,m/s$^2$; cornering 2.5--6\,m/s$^2$; overspeed tolerance 0--20\,km/h; high-RPM fraction 0.60--0.90; persistence 1--5; cooldown 2--20\,s; deadband 40--500\,rpm). \code{ProfileSanitizer.sanitize} clamps every numeric field, always adds ROAD\_GEOMETRY and ELEVATION to enabled hazard categories, validates preferred RPM ranges and trims strings. \code{violations} reports bound breaches. Verbosity never removes a curve; even MINIMAL announces every curve. Gear hard RPM limits in the vehicle configuration are never overridden by profile settings.
+\section{Engine and switching}
+\code{DrivingProfileEngine} holds the active profile (StateFlow) and emits \code{ProfileChange} events (previous/new ids, type, timestamp, source). \code{resolveCopilotPolicy()} returns the single \code{CopilotPolicy} used by \code{CopilotEngine}; \code{AppContainer} subscribes and updates the copilot immediately on switch. During navigation a switch (a) updates the policy so undelivered stages follow the new lead/verbosity rules without repeating delivered stages, (b) updates gear policy, (c) updates analytics thresholds, (d) updates dashboard labels, and (e) closes the previous \code{trip_profile_segments} row and opens a new one; route progress, tracker and already delivered announcements are preserved. Active profile id is persisted in DataStore; profile configurations (including user overrides of built-ins) and custom profiles are persisted in \code{driving_profiles}.
+\section{Custom profiles}
+The UI can duplicate any profile into a custom profile, rename, edit within bounds, reset (built-ins restore factory settings and drop the override; customs are re-sanitized) and delete custom profiles. Built-ins cannot be deleted. Settings sliders edit the active profile's curve/hazard/voice/gear/engine/analytics preferences with live sanitization.
+\section{Analytics by profile}
+Trip reports store profile segments; \code{ProfileComparisonEngine} aggregates per-profile trips (count, distance, average consumption, fuel used, average RPM, high-RPM share, average speed, gear changes and recommended changes per 100\,km, hard braking, harsh acceleration, curve-approach braking share, duration) and marks a comparison as comparable only when every reported profile has at least 3 trips and 30\,km. Notes always state that observed differences do not prove a profile is more economical or safer; short consumption samples are flagged. The Trips screen shows these statistics with caveats.
+\section{Tests}
+7 profile tests pass: built-in policy distinctions (Defensive earliest/more detailed; Smooth economy; Dynamic responsiveness with safety floors), essential hazard categories preserved, sanitizer clamping of reckless custom values, duplicate/rename/reset semantics, and engine switching/events/no-op on identical profile. Copilot tests verify mid-navigation switching preserves delivered announcements and applies new anticipation/language/rate.
+
+\end{document}

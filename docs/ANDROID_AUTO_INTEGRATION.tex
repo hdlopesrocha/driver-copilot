@@ -1,0 +1,27 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Android Auto Integration}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Target and requirements}
+The primary target is a smartphone application projected onto Android Auto (not Android Automotive OS). Implementation uses the Android for Cars App Library \code{androidx.car.app:app:1.7.0} (+ \code{app-projected}). The merged manifest declares \code{RoadCopilotCarAppService} with intent action \code{androidx.car.app.CarAppService} and category \code{androidx.car.app.category.NAVIGATION}, plus permissions \code{androidx.car.app.NAVIGATION_TEMPLATES} and \code{androidx.car.app.ACCESS_SURFACE}; \code{automotive_app_desc.xml} declares \code{<uses name="template"/>}. These entries were verified in the built APK manifest with \code{aapt dump xmltree}.
+\section{Session and screen}
+\code{RoadCopilotCarAppService} returns \code{RoadCopilotSession}, which creates \code{RoadCopilotNavigationScreen}. The screen uses only the supported \code{NavigationTemplate} with a BACK action strip and a map PAN action strip, registers a \code{SurfaceCallback} through \code{AppManager}, receives visible/stable area insets, and draws on the surface with \code{NavSurfaceRenderer}. Destination entry is intentionally not offered in the car.
+\section{Navigation lifecycle and bridge}
+The phone coordinator publishes a driving-safe snapshot to \code{CarNavigationBridge} (process-local StateFlow): active flag, destination, instruction, distance to maneuver, remaining distance/time, ETA, speed and source, speed limit, next curve text/fraction, next hazard text/fraction, simplified route geometry, progress, road name, profile name and alert data. The screen calls \code{NavigationManager.navigationStarted()} / \code{navigationEnded()} on transitions, updates a \code{Trip} (Destination + \code{TravelEstimate} with remaining distance in km, ETA as \code{ZonedDateTime}, remaining seconds), registers \code{NavigationManagerCallback.onStopNavigation} to stop guidance when the host requests it, and shows in-context \code{Alert}s (title, subtitle, 8\,s duration) once per newly approaching high-severity hazard. The template also carries the destination travel estimate.
+\section{Surface renderer}
+The renderer draws a schematic map from real route geometry (not fake data): dark/light background following \code{CarContext.isDarkMode}, fitted route polyline, amber next-curve marker, red next-hazard marker, cyan destination marker, green vehicle triangle oriented along the route, and a bottom information panel with speed (source shown), speed limit (or ``---''), next instruction and distance, next curve and hazard text, remaining distance/ETA/profile, plus OpenStreetMap attribution. Text uses large sizes (17--34 sp scaled by dpi). Visible-area insets keep the panel clear of host overlays. It is a schematic canvas, not a vector tile basemap.
+\section{Voice and audio}
+TTS uses the same \code{AndroidTtsSpeaker} and \code{AudioFocusManager} as the phone, with USAGE\_ASSISTANCE\_NAVIGATION\_GUIDANCE and GAIN\_TRANSIENT\_MAY\_DUCK, so guidance plays through the car audio system while projected and respects interruptions. The copilot queue and priorities are unchanged in the car.
+\section{Limitations}
+A physical head unit / Desktop Head Unit and the Google Play Android Auto review were not available in this environment. \code{HostValidator.ALLOW_ALL_HOSTS_VALIDATOR} is used for development/sideloading; a Play release should restrict hosts as required. The car surface is schematic and does not render map tiles or buildings. Vehicle telemetry on the car is currently limited to speed/speed limit/profile in the surface and alert text; RPM/coolant/fuel widgets are not yet placed on car templates. Template refresh/UX could not be visually validated here.
+\section{Test results}
+\code{android-auto} compiles against Car App Library 1.7.0; unit tests verify the schematic projection geometry and bridge state/stop requests. Manifest merging and required permissions/services were verified in the built debug APK.
+
+\end{document}

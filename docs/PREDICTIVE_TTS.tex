@@ -1,0 +1,42 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Predictive Voice Copilot (TTS)}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Pipeline}
+Route geometry $\rightarrow$ curves, sequences and hazards with route offsets $\rightarrow$ \code{CopilotEngine} (pure Kotlin) $\rightarrow$ priority \code{AnnouncementQueue} $\rightarrow$ \code{AndroidTtsSpeaker} (Android TextToSpeech + \code{AudioFocusManager}). The engine is UI-independent. Profile policy (\code{CopilotPolicy}) supplies verbosity, lead factors, hazard factor, language, voice, speech rate, profile type and enabled hazard categories.
+\section{Curve stages}
+Every curve always has at least one required stage. With $v$ in m/s, lead scale $s=\mathrm{clamp}(f_{lead}(0.5+0.5\,f_{early}), 0.85, 1.9)$ and stage specification $(t, d_{min}, d_{max})$:
+\[ D_{lead}(v) = \mathrm{clamp}(v \cdot t \cdot s,\; d_{min}\cdot s,\; \min(d_{max}\cdot s, 800)). \]
+A stage triggers when distance to entry $d \le D_{lead}$ and $d \ge -10$\,m. Spoken distances are rounded (nearest 50\,m above 200\,m, 25\,m from 100\,m, 10\,m below; ``agora'' under 35\,m).
+\begin{center}\begin{tabular}{@{}llll@{}}\toprule
+Category & MINIMAL & NORMAL & DETAILED\\\midrule
+VERY\_SLIGHT & APPROACH & APPROACH & EARLY, APPROACH\\
+SLIGHT & APPROACH & APPROACH & EARLY, APPROACH\\
+MODERATE & APPROACH & EARLY, APPROACH & EARLY, APPROACH, COMPLETION\\
+SHARP & APPROACH & EARLY, IMMEDIATE & EARLY, INTERMEDIATE, IMMEDIATE, COMPLETION\\
+VERY\_SHARP & APPROACH & EARLY, IMMEDIATE & EARLY, INTERMEDIATE, IMMEDIATE, COMPLETION\\\bottomrule
+\end{tabular}\end{center}
+Base times/min/max distances: EARLY 14--16\,s (220--350\,m min, 550--800\,m max); APPROACH 8--13\,s; INTERMEDIATE 7--7.5\,s; IMMEDIATE 4--4.5\,s (70--90\,m min). Defensive multiplies leads by about 1.59 and adds stages; Dynamic disables the separate EARLY stage (concise) but still announces every curve.
+\section{Catch-up guarantee and de-duplication}
+If a curve has no announcement yet and arrives within 60\,m of entry, or the session starts inside the curve, a CATCH\_UP announcement is emitted immediately (priority UPCOMING\_SHARP\_CURVE, or IMMEDIATE\_ROAD\_HAZARD for very sharp curves). Delivered stage keys \code{curveId:stage} are never repeated for a route generation, so GPS jitter cannot duplicate speech. Curves completely behind the start position are skipped. Catch-up utterances and all curve utterances carry \code{mustBeSpoken = true} and are never dropped by obsolete-item pruning.
+\section{Sequences}
+A summary is announced before the first curve of a sequence of at least three curves (when enabled): ``Sequência de quatro curvas consecutivas nos próximos X metros.'' The first curve's first announcement mentions an immediately following opposite curve (``... imediatamente seguida de outra curva ... à esquerda'' for gaps $\le30$\,m, ``... seguida de outra ...'' up to 150\,m). The following curve's own announcement uses ``Segue-se outra curva ...''. Every curve retains its own must-be-spoken announcement. After runs of three or more curves, or when completion is enabled, an end-of-sequence utterance is emitted (``Fim da sequência de curvas. Estrada mais aberta à frente.'').
+\section{Hazards}
+Explicit hazards are announced once per generation with severity-based leads (HIGH/CRITICAL 12\,s, min 250\,m; MEDIUM 8\,s, 150\,m; LOW 6\,s, 100\,m) scaled by the profile hazard factor. Point hazards entering the trigger window are batched for up to 45\,m or 2.5\,s (or until within 90\,m) so nearby hazards merge: ``Daqui a 250 metros, ponte estreita e zona com passagem de animais identificada.'' Interval hazards (steep descent/climb, narrow/unpaved/poor roads, mountain road) are announced immediately with duration: ``Descida acentuada durante os próximos 700 metros.'' High-severity hazards can optionally repeat once near the target (``Atenção: ...''). Inferred hazards that merely restate a curve (sharp bend, hairpin, consecutive bends, sudden curvature change, winding road) are not spoken twice; DESCENT\_BEFORE\_SHARP\_CURVE is still announced.
+\section{Navigation and priorities}
+Maneuvers use an adaptive advance lead $\mathrm{clamp}(10v, 160, 700)$\,m and a final ``Agora: ...'' / arrival utterance. Priority ranks: CRITICAL\_VEHICLE\_SAFETY, IMMEDIATE\_ROAD\_HAZARD, UPCOMING\_SHARP\_CURVE, NAVIGATION\_MANEUVER, MODERATE\_CURVE, SLIGHT\_CURVE, INFO\_VEHICLE\_UPDATE. Gear advice and vehicle warnings enter through \code{announceGearAdvice} / \code{enqueueExternal}; informational items never pre-empt road warnings. The queue orders by rank, target offset and id, rejects duplicate keys and drops non-essential obsolete items behind the vehicle. A route change removes all pending utterances of earlier generations.
+\section{Android voice output}
+\code{AndroidTtsSpeaker} initialises the platform TextToSpeech engine, verifies language availability (pt-PT, en-GB) and selects the best installed voice (user preference, otherwise offline/exact-locale first, highest quality). It requests transient navigation-guidance audio focus with MAY\_DUCK per utterance, sets speech rate and attributes, and reports Completed/Interrupted/Failed. Missing language data produces an explicit LanguageUnavailable state and UI notice; the announcement text is still generated and logged. When voice output is disabled in settings, utterances are logged as SUPPRESSED\_VOICE\_DISABLED; curve coverage is unaffected. Every utterance is persisted in \code{voice_announcements}.
+\section{Test results}
+17 copilot tests pass. The mandatory acceptance test runs a real analysed synthetic route with four curves (very slight, slight, moderate, sharp) for each built-in profile and asserts that every curve is announced before entry, marked mustBeSpoken, in the profile language/rate, with unique keys. Additional tests cover low/high speeds, English, catch-up, starting inside a curve, jitter dedup, sequence sentences, hazard merging/batching, interval wording, repeat, category filtering, maneuver timing, queue ordering/pruning, route-change cancellation and mid-route profile switching. The final integration test \code{OfflineJourneyIntegrationTest} exercises an offline Defensive journey with simulated vehicle, gear advice and trip report.
+\section{Limitations}
+Speech synthesis quality/latency depends on the installed TTS engine; no custom neural voice is bundled. Repetition is currently a single optional repeat for high-severity hazards. Background speech outside an active navigation session is limited to alerts enqueued by the app process.
+
+\end{document}

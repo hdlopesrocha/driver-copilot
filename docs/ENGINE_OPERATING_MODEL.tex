@@ -1,0 +1,27 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+
+\title{Engine Operating Model}
+\author{Road Copilot engineering}\date{16 December 2026}
+\begin{document}\maketitle
+
+\section{Vehicle configuration}
+\code{VehicleConfig} holds identity (name, make, model, year, VIN), engine type (petrol, diesel, hybrid petrol/diesel, plug-in hybrid, electric, other), fuel type, transmission (manual, automatic, dual-clutch, CVT, hybrid, electric), displacement, maximum RPM (default 6500 petrol, 4500 diesel, 12000 EV), idle RPM, recommended RPM min/max, torque curve (rpm, Nm), gear count, gear ratios (1st to top), final drive ratio, wheel rolling radius (default 0.31\,m, used only for plausibility), tank capacity, fuel price per litre and a user-validated flag. Unknown data remains null/empty. \code{validate()} checks ranges and ratio/count consistency. Data is stored in \code{vehicle_profiles} with JSON arrays for ratios and torque curve; the UI editor exposes all fields including transmission/engine/fuel selectors.
+\section{Operating range}
+\code{operatingRange()} returns manufacturer-provided recommended limits if present; otherwise defaults: petrol/hybrid-petrol 1500\,rpm to $0.55\,maxRpm$; diesel/hybrid-diesel 1400\,rpm to $0.62\,maxRpm$; electric 0 to 0. Clamped within idle and 85\% of maximum. The gear advisor shifts this band using the profile's RPM target offset, described in GEAR\_SHIFT\_ADVISOR.
+\section{Torque and ratios}
+\code{torqueAt(rpm)} linearly interpolates the torque curve (endpoints clamped) and returns null when fewer than two points exist. \code{totalRatioFor(gear)} returns gear ratio $\times$ final drive for a valid 1-based gear, or null when ratios or final drive are missing. \code{predictedRpmAfterShift(currentRpm, currentGear, targetGear)} $= currentRpm \times totalRatio(target)/totalRatio(current)$ or null when unknown. \code{expectedRpmFor(speedKmh, gear)} $= \frac{speed/3.6}{2\pi r_{wheel}} \cdot totalRatio \cdot 60$ and is used only to validate gear plausibility ($>40\%$ deviation flags \code{inconsistent\_gear\_rpm}).
+\section{Engine type behaviour}
+Electric vehicles never receive shift suggestions; EV advice uses battery SoC, motor power, acceleration and upcoming descents. Hybrids in electric mode (rpm below 100 or motor power without engine load) receive EV advice; otherwise they follow automatic logic. Automatic and CVT use advice-only logic (lugging detection, high RPM/light load, uphill/downhill guidance). Dual-clutch with reliable gear uses sequential/manual logic.
+\section{Operating situations}
+The advisor classifies stationary, cruising, accelerating, uphill (gradient $\ge +2\%$ or upcoming steep climb), downhill ($\le -3\%$), engine braking (downhill with low throttle/load), curve approach and inside curve. Load and throttle are taken from OBD samples, acceleration from the estimated longitudinal acceleration sample, gradient from the elevation profile at current progress, and upcoming curve/descent from the route analysis. All inputs missing are treated as unknown, never defaulted to optimistic values.
+\section{Missing data and confidence}
+Without gear ratios, predicted RPM is null, upshifts require low load/throttle and confidence is 0.58; curve/downhill downshifts without ratios use a conservative $1.7\times$ RPM bound and confidence 0.62; with ratios, confidence is 0.86--0.90 for shift suggestions. Stale, disconnected or estimated-only data prevents recommendations. If no gear is observable (common on manual vehicles over generic OBD-II), the user can set the current gear manually in the gear widget; such data is tagged DRIVER\_SELECTED.
+\section{Test results}
+Tests in \code{GearShiftAdvisorTest}, \code{GearForceTest}? see \code{GearShiftAdvisorTest} (25 tests) and \code{core:vehicle} (VehicleConfig-related plausibility tests) verify predicted RPM values, consistency detection, overspeed rejection, missing-ratio behaviour, automatic/EV behaviour and hysteresis. No vehicle-specific CAN databases are bundled; manufacturer torque/shift maps would improve accuracy when supplied as validated vehicle configuration.
+
+\end{document}
