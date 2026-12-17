@@ -435,11 +435,11 @@ private fun LearningTab(
         }
     }
     SectionCard(title = "Exportar / eliminar dados locais") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onExport) { Text("Exportar JSON") }
-            OutlinedButton(onClick = { onConfirm("reset_vehicle") }) { Text("Reiniciar veículo") }
-            OutlinedButton(onClick = { onConfirm("reset_driver") }) { Text("Reiniciar condutor") }
-            OutlinedButton(onClick = { onConfirm("delete_all") }) { Text("Eliminar tudo") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Exportar JSON") }
+            OutlinedButton(onClick = { onConfirm("reset_vehicle") }, modifier = Modifier.fillMaxWidth()) { Text("Reiniciar veículo") }
+            OutlinedButton(onClick = { onConfirm("reset_driver") }, modifier = Modifier.fillMaxWidth()) { Text("Reiniciar condutor") }
+            OutlinedButton(onClick = { onConfirm("delete_all") }, modifier = Modifier.fillMaxWidth()) { Text("Eliminar tudo") }
         }
         if (exportText != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -482,9 +482,9 @@ private fun VehicleTab(
                 "${String.format(Locale.US, "%.1f", stat.meanRpmPerKmh ?: 0.0)} rpm/(km/h) · desvio ${String.format(Locale.US, "%.1f", stat.stdDevRpmPerKmh ?: 0.0)} · subida ≈ ${stat.averageShiftUpRpm?.let { formatNumber(it, 0) } ?: "—"} rpm",
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.refreshCalibrationProposal() }) { Text("Calcular proposta de calibração") }
-            OutlinedButton(onClick = { onConfirm("reset_calibration") }) { Text("Eliminar calibração") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.refreshCalibrationProposal() }, modifier = Modifier.fillMaxWidth()) { Text("Calcular proposta de calibração") }
+            OutlinedButton(onClick = { onConfirm("reset_calibration") }, modifier = Modifier.fillMaxWidth()) { Text("Eliminar calibração") }
         }
         if (proposal != null) {
             val consistency = when (proposal.consistency) {
@@ -563,10 +563,10 @@ private fun MemoryTab(
             value = note, onValueChange = onNoteChange, label = { Text("Nova nota local na posição atual") },
             modifier = Modifier.fillMaxWidth(), minLines = 1,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { vm.addRoadMemoryNote(note); onNoteChange("") }, enabled = note.trim().length >= 3) { Text("Adicionar nota") }
-            OutlinedButton(onClick = { onShowDismissedChange(!showDismissed) }) { Text(if (showDismissed) "Ocultar dispensadas" else "Mostrar dispensadas") }
-            OutlinedButton(onClick = { onConfirm("clear_memory") }) { Text("Limpar memória") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.addRoadMemoryNote(note); onNoteChange("") }, enabled = note.trim().length >= 3, modifier = Modifier.fillMaxWidth()) { Text("Adicionar nota") }
+            OutlinedButton(onClick = { onShowDismissedChange(!showDismissed) }, modifier = Modifier.fillMaxWidth()) { Text(if (showDismissed) "Ocultar dispensadas" else "Mostrar dispensadas") }
+            OutlinedButton(onClick = { onConfirm("clear_memory") }, modifier = Modifier.fillMaxWidth()) { Text("Limpar memória") }
         }
     }
     if (visible.isEmpty()) {

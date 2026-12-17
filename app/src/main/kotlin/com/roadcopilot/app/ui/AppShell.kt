@@ -73,7 +73,10 @@ fun RoadCopilotRoot(vm: AppViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     RoadCopilotTheme(themeMode = settings.themeMode, nightHighContrast = settings.nightHighContrast) {
         var section by rememberSaveable { mutableStateOf(AppSection.DASHBOARD) }
-        var showSafetyNotice by rememberSaveable { mutableStateOf(!settings.safetyNoticeAccepted) }
+        // Never capture the initial default AppSettings value in saveable state: the DataStore flow
+        // emits asynchronously, so an accepted notice could otherwise reappear on cold start.
+        var safetyNoticeDismissed by rememberSaveable { mutableStateOf(false) }
+        val showSafetyNotice = !safetyNoticeDismissed && !settings.safetyNoticeAccepted
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         val snackbar = remember { SnackbarHostState() }
@@ -99,8 +102,8 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        safetyNoticeDismissed = true
                         vm.updateSettings { it.copy(safetyNoticeAccepted = true) }
-                        showSafetyNotice = false
                     }) { Text("Compreendo") }
                 },
             )
