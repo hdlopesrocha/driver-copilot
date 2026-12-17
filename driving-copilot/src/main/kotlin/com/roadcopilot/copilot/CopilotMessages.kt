@@ -170,6 +170,7 @@ object CopilotMessages {
                 else -> if (pt) "Em $n metros, $phrase$sequenceSuffix." else "In $n meters, $phrase$sequenceSuffix."
             }
             AnnouncementStage.IMMEDIATE, AnnouncementStage.CATCH_UP -> when {
+                followingCurve && n <= 60 -> if (pt) "Segue-se outra $phrase$sequenceSuffix." else "Another $phrase follows$sequenceSuffix."
                 n == 0 -> if (pt) "${capitalise(phrase)}, agora." else "${capitalise(phrase)} now."
                 else -> if (pt) "Curva $catWord à $dirWord dentro de $n metros$sequenceSuffix." else "${capitalise("$catWord $dirWord curve")} in $n meters$sequenceSuffix."
             }

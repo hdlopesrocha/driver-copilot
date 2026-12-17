@@ -652,4 +652,69 @@ class CopilotEngineTest {
         assertTrue(inside.insideCurve)
         assertEquals(0.0, inside.distanceToEntryMeters, 1e-9)
     }
+
+    // ------------------------------------------------------------------ real-time pacing
+
+    @Test
+    fun denseRouteEmitsAtMostOneAnnouncementPerTickAndNoneWhileSpeaking() {
+        val curves = listOf(
+            curve("c1", 80.0, 120.0, CurveCategory.MODERATE, CurveDirection.RIGHT, 150.0),
+            curve("c2", 160.0, 200.0, CurveCategory.MODERATE, CurveDirection.LEFT, 150.0),
+            curve("c3", 240.0, 280.0, CurveCategory.MODERATE, CurveDirection.RIGHT, 150.0),
+        )
+        val maneuvers = listOf(
+            maneuver(1, ManeuverType.TURN, ManeuverModifier.RIGHT, "Vire à direita", 100.0, 160.0),
+            maneuver(2, ManeuverType.TURN, ManeuverModifier.LEFT, "Vire à esquerda", 180.0, 240.0),
+        )
+        val hazards = listOf(
+            hazard("h1", HazardType.NARROW_BRIDGE, HazardSeverity.HIGH, 90.0),
+            hazard("h2", HazardType.ANIMAL_CROSSING, HazardSeverity.HIGH, 110.0),
+        )
+        val engine = CopilotEngine(policy(normal))
+        engine.onRoute(analysis(total = 500.0, curves = curves, maneuvers = maneuvers, hazards = hazards), 1L)
+
+        val first = engine.onVehicleState(CopilotVehicleState(1_000L, 0.0, 15.0))
+        assertTrue("expected at most one announcement, got ${first.size}: ${first.map { it.text }}", first.size == 1)
+        assertTrue("queue must stay small, got ${engine.queue.size()}", engine.queue.size() <= 1)
+
+        // While the TTS utterance is playing, the scheduler must not build a backlog.
+        engine.onSpeechStarted()
+        var progress = 0.0
+        repeat(10) { i ->
+            progress += 12.0
+            val duringSpeech = engine.onVehicleState(CopilotVehicleState(1_000L + (i + 1) * 1_000L, progress, 15.0))
+            assertTrue("nothing may be queued while speaking", duringSpeech.isEmpty())
+            assertTrue("queue must not grow while speaking", engine.queue.size() <= 1)
+        }
+        engine.onSpeechFinished()
+        val afterSpeech = engine.onVehicleState(CopilotVehicleState(15_000L, progress + 5.0, 15.0))
+        assertTrue("at most one new announcement after speech", afterSpeech.size <= 1)
+    }
+
+    @Test
+    fun staleTargetsExpireInsteadOfBeingSpokenAfterPassing() {
+        val curveRequest = SpeechRequest(
+            id = 1L, routeGeneration = 1L, category = AnnouncementCategory.CURVE,
+            priority = AnnouncementPriority.UPCOMING_SHARP_CURVE, stage = AnnouncementStage.EARLY,
+            targetType = SpeechTargetType.CURVE, targetId = "c1", text = "curva", language = "pt-PT",
+            speechRate = 1f, voiceName = null, createdAtMillis = 1_000L, targetStartOffsetMeters = 500.0, mustBeSpoken = true, curveId = "c1",
+        )
+        assertFalse(curveRequest.isStaleAt(520.0))
+        assertTrue(curveRequest.isStaleAt(530.0))
+        val queue = AnnouncementQueue()
+        queue.enqueue(curveRequest)
+        assertEquals(1, queue.dropObsolete(530.0).size)
+        assertEquals(0, queue.size())
+
+        val maneuverRequest = curveRequest.copy(
+            id = 2L, category = AnnouncementCategory.NAVIGATION, stage = AnnouncementStage.MANEUVER_ADVANCE,
+            targetType = SpeechTargetType.MANEUVER, targetId = "2", mustBeSpoken = false, curveId = null,
+        )
+        assertFalse(maneuverRequest.isStaleAt(520.0))
+        assertTrue(maneuverRequest.isStaleAt(530.0))
+        // Non-curve requests still expire 20 m after their target.
+        assertTrue(queue.enqueue(maneuverRequest))
+        assertEquals(1, queue.dropObsolete(530.0).size)
+        assertEquals(0, queue.size())
+    }
 }

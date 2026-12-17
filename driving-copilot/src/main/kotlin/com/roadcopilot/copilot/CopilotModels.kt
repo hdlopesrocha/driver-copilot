@@ -45,6 +45,16 @@ data class SpeechRequest(
     val hazardId: String? = null,
 ) {
     val dedupeKey: String get() = "$routeGeneration:$targetType:${targetId ?: "-"}:$stage"
+
+    /** True when the vehicle has already passed this target far enough that speaking it is stale. */
+    fun isStaleAt(progressMeters: Double): Boolean {
+        val target = targetStartOffsetMeters ?: return false
+        return when (category) {
+            AnnouncementCategory.CURVE, AnnouncementCategory.NAVIGATION -> progressMeters > target + 25.0
+            AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> progressMeters > target + 150.0
+            else -> false
+        }
+    }
 }
 
 /** Priority queue with de-duplication, obsolete-item pruning and route-generation cancellation. */
@@ -96,11 +106,21 @@ class AnnouncementQueue {
         return removed
     }
 
-    /** Drops non-essential items whose target is already behind the vehicle. Curve announcements are kept. */
+    /**
+     * Drops queued announcements whose target is already behind the vehicle. Non-essential items
+     * expire 20 m after their target; curve announcements are kept a little longer (25 m past the
+     * curve entry) so a curve that is just starting can still be spoken, but are dropped once the
+     * vehicle has clearly passed it instead of replaying stale TTS later.
+     */
     @Synchronized
     fun dropObsolete(progressMeters: Double): List<SpeechRequest> {
         val removed = items.filter { req ->
-            !req.mustBeSpoken && req.targetStartOffsetMeters != null && req.targetStartOffsetMeters < progressMeters - 20.0
+            val target = req.targetStartOffsetMeters ?: return@filter false
+            if (req.mustBeSpoken && req.category == AnnouncementCategory.CURVE) {
+                target < progressMeters - 25.0
+            } else {
+                !req.mustBeSpoken && target < progressMeters - 20.0
+            }
         }
         if (removed.isNotEmpty()) {
             items.removeAll(removed.toSet())

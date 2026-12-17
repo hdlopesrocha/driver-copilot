@@ -534,56 +534,65 @@ class AppContainer @Inject constructor(
     private fun startSpeakerLoop() {
         if (speakerJob?.isActive == true) return
         speakerJob = scope.launch(Dispatchers.Default) {
-            var lastStaleLog = 0.0
             while (isActive) {
                 val request = copilotEngine.queue.next()
                 if (request == null) {
                     delay(70)
                     continue
                 }
+                // Never speak stale guidance after the vehicle has already passed its target.
+                if (request.isStaleAt(currentProgressMeters)) {
+                    runCatching { db.voiceDao().insert(voiceEntity(request, "SKIPPED_STALE", null)) }
+                    continue
+                }
                 val settings = runCatching { settingsRepository.current() }.getOrDefault(AppSettings())
-                val now = time.nowMillis()
                 var status: String
                 var deliveredAt: Long? = null
                 if (!settings.voiceOutputEnabled) {
                     status = "SUPPRESSED_VOICE_DISABLED"
                 } else {
-                    var result = speechSynthesizer.speak(request)
-                    // One short retry for transient audio focus or timeout issues.
-                    if (result is SpeakResult.Failed && (result.reason == "audio_focus_unavailable" || result.reason == "tts_timeout")) {
-                        delay(500)
-                        result = speechSynthesizer.speak(request)
-                    }
-                    status = when (result) {
-                        is SpeakResult.Completed -> { deliveredAt = time.nowMillis(); "SPOKEN" }
-                        is SpeakResult.Interrupted -> "INTERRUPTED"
-                        is SpeakResult.Failed -> {
-                            lastVoiceNotice = when {
-                                result.reason.startsWith("language_unavailable") -> "Voz indisponível para ${request.language} no motor TTS do dispositivo."
-                                result.reason == "audio_focus_unavailable" -> "Foco de áudio indisponível; aviso não reproduzido."
-                                else -> "Falha do motor TTS (${result.reason})."
-                            }
-                            "FAILED:${result.reason}"
+                    copilotEngine.onSpeechStarted()
+                    try {
+                        var result = speechSynthesizer.speak(request)
+                        // One short retry for transient audio focus or timeout issues.
+                        if (result is SpeakResult.Failed && (result.reason == "audio_focus_unavailable" || result.reason == "tts_timeout")) {
+                            delay(500)
+                            result = speechSynthesizer.speak(request)
                         }
+                        status = when (result) {
+                            is SpeakResult.Completed -> { deliveredAt = time.nowMillis(); "SPOKEN" }
+                            is SpeakResult.Interrupted -> "INTERRUPTED"
+                            is SpeakResult.Failed -> {
+                                lastVoiceNotice = when {
+                                    result.reason.startsWith("language_unavailable") -> "Voz indisponível para ${request.language} no motor TTS do dispositivo."
+                                    result.reason == "audio_focus_unavailable" -> "Foco de áudio indisponível; aviso não reproduzido."
+                                    else -> "Falha do motor TTS (${result.reason})."
+                                }
+                                "FAILED:${result.reason}"
+                            }
+                        }
+                    } finally {
+                        copilotEngine.onSpeechFinished()
                     }
                 }
-                val progressAtLog = currentProgressMeters
-                runCatching {
-                    db.voiceDao().insert(
-                        VoiceAnnouncementEntity(
-                            tripId = currentTripId, routeGeneration = request.routeGeneration, targetType = request.targetType.name,
-                            targetId = request.targetId, stage = request.stage.name, category = request.category.name,
-                            priority = request.priority.name, language = request.language, text = request.text,
-                            createdAtMillis = request.createdAtMillis, progressMeters = progressAtLog,
-                            scheduledDistanceMeters = request.scheduledDistanceMeters, deliveredAtMillis = deliveredAt, status = status,
-                        ),
-                    )
-                }
-                currentProgressMeters = progressAtLog
-                if (progressAtLog > lastStaleLog) lastStaleLog = progressAtLog
+                runCatching { db.voiceDao().insert(voiceEntity(request, status, deliveredAt)) }
                 runCatching { onAnnouncementSpoken?.invoke(request) }
+                // Give real navigation guidance breathing room between utterances instead of
+                // draining the queue back-to-back.
+                delay(if (status == "SPOKEN" || status.startsWith("INTERRUPTED")) 500L else 120L)
             }
         }
+    }
+
+    private fun voiceEntity(request: SpeechRequest, status: String, deliveredAt: Long?): VoiceAnnouncementEntity {
+        val progressAtLog = currentProgressMeters
+        return VoiceAnnouncementEntity(
+            tripId = currentTripId, routeGeneration = request.routeGeneration, targetType = request.targetType.name,
+            targetId = request.targetId, stage = request.stage.name, category = request.category.name,
+            priority = request.priority.name, language = request.language, text = request.text,
+            createdAtMillis = request.createdAtMillis, progressMeters = progressAtLog,
+            scheduledDistanceMeters = request.scheduledDistanceMeters, deliveredAtMillis = deliveredAt, status = status,
+        )
     }
 
     // ------------------------------------------------------------------ persistence helpers for trips

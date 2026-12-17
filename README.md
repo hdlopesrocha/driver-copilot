@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 215 unit tests (JVM + Android local unit tests, 31 test classes)
+./gradlew test                 # 217 unit tests (JVM + Android local unit tests, 31 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -79,7 +79,10 @@ by the user before installation.
 - **Predictive voice copilot**: dynamic speed-based lead distances, multi-stage announcements per
   verbosity, mandatory catch-up, every curve always announced (very slight included), sequence
   sentences, hazard batching/merging, interval wording, PT-PT and English, priority queue, audio focus
-  and real Android TextToSpeech with language/voice availability checks.
+  and real Android TextToSpeech with language/voice availability checks. Announcements are paced in
+  real time: at most one new request per vehicle update, only the current/next curve and next
+  maneuver are scheduled, hazard groups emit one per update, scheduling pauses while TTS is speaking,
+  stale targets behind the vehicle are discarded/skipped, and a short pause separates utterances.
 - **Vehicle telemetry and diagnostics**: ELM327 protocol, Classic SPP + BLE GATT transports, 33 Mode 01
   PIDs, supported-PID discovery, unsupported/invalid/stale/disconnected states, speed-source manager
   (OBD vs GPS with explicit fallback and discrepancy), fuel estimates, DTC read/clear (explicit
