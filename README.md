@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 196 unit tests (JVM + Android local unit tests, 27 test classes)
+./gradlew test                 # 204 unit tests (JVM + Android local unit tests, 29 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -96,6 +96,12 @@ by the user before installation.
   vector tile packs (OpenFreeMap terms enforced: ≤3,000 tiles / 50 MB per download, offline only where
   the source permits it), WorkManager queue with pause/resume/cancel/retry/update/delete, SHA-256
   integrity, freshness warnings, saved route snapshots with local re-analysis.
+- **Portugal national offline pack**: self-contained country pack built from the official Geofabrik
+  Portugal OSM extract (`tools/build_national_pack.py`): compact CSR graph of the classified national
+  and regional road network (mainland + Azores/Madeira), compact A* offline router, and an own embedded
+  simplified vector basemap (Natural Earth outline + classified roads) without Overpass/OpenFreeMap
+  per-download limits. Downloaded/updated from GitHub Releases in *Mapas offline*; street-level
+  details remain available through regions and route corridors.
 - **Android Auto**: official Car App Library `NavigationTemplate`, `SurfaceCallback` schematic map from
   real route geometry, `NavigationManager` trip/navigation lifecycle, in-context alerts, shared TTS.
 - **Advanced intelligence (`intelligence` + Inteligência UI screen)**:
@@ -178,7 +184,12 @@ toggles are on.
   adapters, Android Auto head units) remain outstanding.
 - Offline routing is a local car-profile A* engine over downloaded OSM data (Valhalla/GraphHopper are
   not embedded); no offline elevation for newly calculated offline routes; offline rectangles are
-  capped at 1,500 km²; tile updates replace data rather than applying deltas.
+  capped at 1,500 km²; tile updates replace data rather than applying deltas. The Portugal national
+  pack covers the classified road network (motorways, trunk, primary, secondary, tertiary and links),
+  not residential/service/track streets; its offline analysis is geometry-based (mapped OSM hazard
+  tags/speed limits come from downloaded region/corridor data). The pack is ~54 MB compressed (~120 MB
+  installed), requires loading the compact graph into memory for offline routing and uses
+  `largeHeap`.
 - Manufacturer-specific OBD parameters (TPMS, transmission temperature, true gear, oil pressure,
   battery SoC, EV data) are not decoded unless exposed through a validated extension; generic OBD-II
   does not provide them and the app shows them as unavailable.

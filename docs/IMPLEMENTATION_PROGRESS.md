@@ -12,7 +12,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 |---|---|
 | Repository inspection | Empty directory before start (no existing code). Clean multi-module project created. |
 | Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
-| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 196 unique tests, 0 failures, 0 skipped** (27 test classes; measured from XML reports). |
+| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 204 unique tests, 0 failures, 0 skipped** (29 test classes; measured from XML reports). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
@@ -21,7 +21,8 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Real OBD adapter / vehicle | **Not performed** (no hardware). |
 | Android Auto / Desktop Head Unit | **Performed manually on Android 15 (API 35) emulator with Android Auto 18.0.664264 and Desktop Head Unit 2.0**: Road Copilot listed and launched from the Android Auto launcher, NavigationTemplate inactive/compact/full surfaces, navigation started from a saved route (host ETA card, route/vehicle/curve/hazard rendering, live updates), arrival finalisation, and host-initiated stop (`onStopNavigation`, NavigationService stopped, trip persisted). 2 Android Auto defects found and fixed (minCarApiLevel metadata location; surface text clipping/overlap). Real head unit not tested. |
 | Live network providers | Nominatim search, OSRM routing, OpenFreeMap map tiles/style and Open-Meteo weather refresh exercised live on the emulator; remaining providers tested with fixtures/fake HTTP client. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 current release with Android Auto manifest and surface-layout fixes (debug APK, unsigned release APK, SHA256SUMS.txt). |
+| Portugal national offline pack | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` builds a self-contained Portugal pack from the official Geofabrik extract (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 turn restrictions, compact 103.1 MiB CSR graph, embedded 11.0 MiB own vector basemap; ~54 MB zip, ~120 MB installed). App download/install/update verified from a local HTTP server; local basemap renders mainland + islands; offline A* Lisbon→Porto 310.8 km / 2 h 43 min + alternative 317.9 km (549 maneuvers); route start analysis and active navigation work geometry-based in ~4 s; offline (Wi-Fi/data disabled) map load and local route planning verified. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 current release adding the generated Portugal national offline pack (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt). |
 
 ## Phases
 
@@ -154,8 +155,9 @@ deliberately conservative: a feature is only marked complete when real code exis
   journey integration test passes.
 - **Known gaps / limitations:** no offline elevation for new offline routes; offline routing is car
   only, single destination, no waypoints; rectangle road regions limited to 1,500 km² (whole-country
-  downloads impractical via public Overpass); no true incremental tile updates (update replaces data);
-  MapLibre pack downloader and Overpass bbox/around downloads not exercised against live services.
+  downloads via Overpass remain impractical; see Phase 16 national pack built from Geofabrik extract);
+  no true incremental tile updates (update replaces data); MapLibre pack downloader and Overpass
+  bbox/around downloads not exercised against live services.
 
 ### Phase 12 — Final optimization and release — PARTIAL
 - Debug and release (unsigned, unminified) builds succeed; tests pass; documentation written.
@@ -286,6 +288,45 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   still untested. Reinstalling the APK while an Android Auto session is bound can trigger a Car App
   Library EGL surface abort/ANR until the host session is restarted (development-only hot reinstall).
 
+### Phase 16 — Whole-Portugal national offline pack — COMPLETE (emulator verified)
+- Added `tools/build_national_pack.py` to generate a self-contained country pack from the official
+  Geofabrik extract (`portugal-latest.osm.pbf`): classified national/regional road network
+  (motorway/trunk/primary/secondary/tertiary + links, mainland Portugal + Azores/Madeira) into a
+  compact CSR binary graph (`graph.rcn`, v1): 219,399 ways, 2,339,673 nodes, 4,082,395 directed edges,
+  16,898 turn restrictions, 103.1 MiB; interning of names/ways, microdegree coordinates, fixed
+  19-byte edge records and trailing SHA-256. Optional gzip-JSON OsmCorridor cells (`--with-corridor`)
+  remain available for offline mapped-tag analysis but are not included in the default pack.
+- Added an own embedded vector basemap (`basemap/style.json`, 11.0 MiB): Natural Earth country outlines
+  plus simplified classified roads grouped as MultiLineString features by class (no MapLibre tile
+  provider/limits and no external layer files). Pack ZIP is ~54 MB compressed / ~120 MB installed.
+- App support: `NationalPackManifest`/`NationalCorridorIndex` parsing + path validation;
+  `NationalPackManager`/`NationalPackWorker` (WorkManager download with Range resume, progress, SHA-256
+  verification, zip-slip protection, atomic install/update, cancel/delete, persisted as an
+  `OfflineRegionEntity` with `regionType=NATIONAL`); offline UI card and region actions; configurable
+  package URL in Settings (default: latest GitHub Release asset); local-network cleartext allowed only
+  for localhost/127.0.0.1/10.0.2.2 via network security config; `SettingsScreen.Field` keeps a local
+  draft while editing so fast typing no longer drops characters against async DataStore updates.
+- Runtime: `CompactNationalGraph`/`CompactNationalRouter` (memory-compact arrays + A* with the same
+  restrictions/alternatives/preferences/instructions semantics as `OfflineRouter`), selected by
+  `OfflineRoutingProvider` when a national region is installed and loaded/routed on
+  `Dispatchers.Default`; `NavigationScreen` automatically uses the local style when the default
+  OpenFreeMap style URL is configured, with camera focus on mainland Portugal; route analysis for
+  national routes is geometry-based offline (no Overpass fallback) to avoid huge corridor memory use;
+  `largeHeap` enabled. Unit tests added: compact graph codec/router/restrictions/corruption and manifest/
+  corridor index/path-safety (`204` unique tests, `29` classes).
+- Verified on the Android 15 (API 35) x86_64 emulator: installed pack via UI download (~2 s from local
+  HTTP server) and update flow; local basemap renders offline with PSS ≈400 MB (improved from ~930 MB
+  when GeoJSON was parsed into Java objects); offline route Lisbon→Porto 310.8 km / 2 h 43 min plus
+  317.9 km alternative, 549 maneuvers; starting navigation reaches active state in ~4.4 s with
+  geometry-based curves/hazards; with Wi-Fi and mobile data disabled the local map still renders and a
+  3.0 km / 2.9 km local route is planned with the offline graph. Release workflow now also builds and
+  attaches `portugal-national-pack.zip` to tagged releases.
+- Limitations: national routing covers the classified road network only (not residential/service/track
+  streets, which remain available through region/corridor downloads); basemap has no labels/POIs/water
+  polygons beyond the land outline; mapped OSM hazard tags/speed limits are not included in the
+  default national pack (geometry-only analysis); pack updates require a full re-download/re-generation;
+  release CI pack build takes several minutes.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).
@@ -293,8 +334,9 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   `IMPLEMENTATION_PROGRESS.md` (this file) is the living status record.
 
 ## Priority remaining work before a production release
-1. Run the app on a real device/emulator: permissions, MapLibre rendering (online and offline packs),
-   foreground service, notification, Compose UI flows, Room migrations.
+1. Run the app on a real device: permissions, MapLibre rendering (online and offline packs),
+   foreground service, notification, Compose UI flows, Room migrations and national-pack memory/load
+   time on low-end phones.
 2. Test real ELM327 adapters (Classic and BLE) across vehicles; validate BLE characteristic discovery,
    reconnect and DTC flows.
 3. Test Android Auto on a real head unit (Desktop Head Unit run verified); restrict host validator for Play;
