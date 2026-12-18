@@ -1,0 +1,364 @@
+package com.roadcopilot.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.roadcopilot.app.AppViewModel
+import com.roadcopilot.app.navigation.NearbyRoad
+import com.roadcopilot.geo.GeoPoint
+import com.roadcopilot.geo.LocalPoint
+import com.roadcopilot.geo.LocalTangentPlane
+import com.roadcopilot.geo.LocationFix
+import com.roadcopilot.geo.Polyline
+import com.roadcopilot.navigation.MatchStatus
+import com.roadcopilot.road.DriveWarningSelector
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Black, minimalist, horizontally mirrored windshield HUD. Everything inside the mirrored layer
+ * (route/roads map, speed, warnings) appears correctly readable when reflected in the car glass.
+ */
+@Composable
+fun HudScreen(
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    onOpenMenu: () -> Unit,
+) {
+    val context = LocalContext.current
+    val navUi by vm.navUi.collectAsStateWithLifecycle()
+    val speedState by vm.speedState.collectAsStateWithLifecycle()
+    val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    var liveFix by remember { mutableStateOf<LocationFix?>(null) }
+
+    LaunchedEffect(navUi.active, hasLocation) {
+        if (navUi.active || !hasLocation) return@LaunchedEffect
+        runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { liveFix = it }
+        runCatching {
+            vm.container.locationProvider.locationUpdates(1_000L, 0f).collect { fix -> liveFix = fix }
+        }
+    }
+
+    val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
+    val progressMeters = navUi.progress?.progressMeters ?: navUi.snapshot.progressMeters
+    val lastKnown = remember(hasLocation) {
+        runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
+    }
+    val currentPoint = if (navUi.active) {
+        navUi.gpsPosition
+            ?: route?.let { runCatching { Polyline.pointAt(it.geometry, progressMeters) }.getOrNull() }
+            ?: liveFix?.point ?: lastKnown
+    } else {
+        liveFix?.point ?: lastKnown ?: route?.geometry?.firstOrNull()
+    }
+    val routeHeading = route?.let { runCatching { Polyline.headingAt(it.geometry, progressMeters) }.getOrNull() }
+    val heading = if (navUi.active) {
+        (navUi.gpsBearingDegrees ?: navUi.vehicleBearingDegrees)?.takeIf { it.isFinite() }?.toFloat()
+            ?: routeHeading?.toFloat() ?: 0f
+    } else {
+        liveFix?.bearingDegrees?.takeIf { it.isFinite() }?.toFloat() ?: 0f
+    }
+    val warnings = remember(navUi.analysis, navUi.routeGeneration, progressMeters) {
+        DriveWarningSelector.select(navUi.analysis, progressMeters)
+    }
+    val speedKmh = speedState.activeSpeedKmh
+    val speedLimit = warnings.speedLimitKph
+    val gpsIssue = navUi.active && (navUi.progress?.gpsLost == true || navUi.progress?.status == MatchStatus.OFF_ROUTE)
+    val remainingMeters = if (navUi.active) navUi.progress?.distanceRemainingMeters ?: route?.distanceMeters else route?.distanceMeters
+    val viewRadius = (230.0 + (speedKmh ?: 0.0) * 2.2).coerceIn(230.0, 520.0)
+
+    Box(modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { scaleX = -1f },
+        ) {
+            HudMapCanvas(
+                routeGeometry = route?.geometry,
+                progressMeters = progressMeters,
+                currentPoint = currentPoint,
+                headingDegrees = heading,
+                nearbyRoads = navUi.nearbyRoads,
+                destination = navUi.destination ?: route?.geometry?.lastOrNull(),
+                viewRadiusMeters = viewRadius,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            if (warnings.nextCurve != null || warnings.nextCounterCurve != null || warnings.hazards.isNotEmpty() ||
+                warnings.nextManeuver != null || gpsIssue
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 16.dp, start = 14.dp, end = 14.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    warnings.nextCurve?.let { DriveCurveBadge(it, primary = true) }
+                    warnings.nextCounterCurve?.let { DriveCurveBadge(it, primary = false) }
+                    warnings.hazards.forEach { DriveHazardBadge(it) }
+                    warnings.nextManeuver?.let { DriveManeuverBadge(it) }
+                    if (gpsIssue) DriveStatusBadge(offRoute = navUi.progress?.status == MatchStatus.OFF_ROUTE)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (remainingMeters != null && route != null) {
+                    DriveDistanceChip(remainingMeters, primary = true)
+                }
+                if (speedKmh != null) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = speedKmh.roundToInt().toString(),
+                            color = if (speedLimit != null && speedKmh > speedLimit + 3.0) Color(0xFFFF5252) else Color.White,
+                            fontSize = 92.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "km/h",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(bottom = 14.dp),
+                        )
+                    }
+                }
+            }
+
+            if (speedLimit != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 14.dp, bottom = 30.dp),
+                ) {
+                    DriveSpeedLimitSign(speedLimit, overLimit = speedKmh != null && speedKmh > speedLimit + 3.0)
+                }
+            }
+
+            Text(
+                text = "© OpenStreetMap",
+                color = Color(0xFF4B5563),
+                fontSize = 9.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 10.dp, bottom = 6.dp),
+            )
+        }
+
+        // Non-mirrored subtle control so the phone can still open the app menu directly.
+        Surface(
+            onClick = onOpenMenu,
+            shape = CircleShape,
+            color = Color(0x33000000),
+            contentColor = Color(0x99FFFFFF),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(8.dp),
+        ) {
+            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Menu, contentDescription = "Menu")
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudMapCanvas(
+    routeGeometry: List<GeoPoint>?,
+    progressMeters: Double,
+    currentPoint: GeoPoint?,
+    headingDegrees: Float,
+    nearbyRoads: List<NearbyRoad>,
+    destination: GeoPoint?,
+    viewRadiusMeters: Double,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.background(Color.Black)) {
+        val width = size.width
+        val height = size.height
+        val centerX = width / 2f
+        val centerY = height * 0.66f
+        val point = currentPoint ?: return@Canvas
+        val scale = (width / (2.0 * viewRadiusMeters)).toFloat()
+        val headingRad = Math.toRadians(headingDegrees.toDouble())
+        val cosH = cos(headingRad).toFloat()
+        val sinH = sin(headingRad).toFloat()
+        val plane = LocalTangentPlane(point)
+
+        fun project(local: LocalPoint): Offset {
+            val lx = local.x.toFloat()
+            val ly = local.y.toFloat()
+            val right = lx * cosH - ly * sinH
+            val forward = lx * sinH + ly * cosH
+            return Offset(centerX + right * scale, centerY - forward * scale)
+        }
+
+        fun pathFor(points: List<GeoPoint>, maxRadiusMeters: Double): Path {
+            val path = Path()
+            var open = false
+            val maxDistSq = maxRadiusMeters * maxRadiusMeters
+            for (p in points) {
+                val local = plane.toLocal(p)
+                if (local.x * local.x + local.y * local.y > maxDistSq) {
+                    open = false
+                    continue
+                }
+                val offset = project(local)
+                if (open) path.lineTo(offset.x, offset.y) else {
+                    path.moveTo(offset.x, offset.y)
+                    open = true
+                }
+            }
+            return path
+        }
+
+        val drawRadius = viewRadiusMeters * 2.4
+
+        // Surrounding roads from the captured OSM corridor, drawn subtly in grey over black.
+        nearbyRoads.forEach { road ->
+            val path = pathFor(road.points, drawRadius)
+            val roadClass = road.roadClass.orEmpty().lowercase()
+            val major = roadClass in setOf("motorway", "trunk", "primary", "motorway_link", "trunk_link", "primary_link")
+            val secondary = roadClass in setOf("secondary", "tertiary", "secondary_link", "tertiary_link")
+            val color = when {
+                major -> Color(0xFF6B7280)
+                secondary -> Color(0xFF4B5563)
+                else -> Color(0xFF343B47)
+            }
+            val strokeWidth = when {
+                major -> 5.5.dp.toPx()
+                secondary -> 3.6.dp.toPx()
+                else -> 2.4.dp.toPx()
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+
+        if (routeGeometry != null && routeGeometry.size >= 2) {
+            val total = Polyline.lengthMeters(routeGeometry)
+            val progress = progressMeters.coerceIn(0.0, total)
+            val basePath = pathFor(routeGeometry, drawRadius)
+            // Dark road bed underneath the highlighted route.
+            drawPath(
+                path = basePath,
+                color = Color(0xFF4B5563),
+                style = Stroke(width = 30.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                path = basePath,
+                color = Color(0xFF11151B),
+                style = Stroke(width = 24.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            // Travelled part: dim dashed-ish grey.
+            if (progress > 1.0) {
+                val behind = Polyline.slice(routeGeometry, 0.0, progress)
+                drawPath(
+                    path = pathFor(behind, drawRadius),
+                    color = Color(0xFF374151),
+                    style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+            // Remaining route ahead: bright cyan with glow.
+            if (progress < total - 1.0) {
+                val ahead = Polyline.slice(routeGeometry, progress, total)
+                val aheadPath = pathFor(ahead, drawRadius)
+                drawPath(
+                    path = aheadPath,
+                    color = Color(0x3300E5FF),
+                    style = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawPath(
+                    path = aheadPath,
+                    color = Color(0xFF00E5FF),
+                    style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+            // Destination marker when inside the visible map window.
+            val dest = destination
+            if (dest != null) {
+                val destLocal = plane.toLocal(dest)
+                if (destLocal.x * destLocal.x + destLocal.y * destLocal.y <= drawRadius * drawRadius) {
+                    val destOffset = project(destLocal)
+                    drawCircle(Color.Black, radius = 10.dp.toPx(), center = destOffset)
+                    drawCircle(Color(0xFF39D98A), radius = 7.dp.toPx(), center = destOffset)
+                    drawCircle(
+                        Color.White, radius = 11.dp.toPx(), center = destOffset,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            }
+        }
+
+        // Current vehicle position chevron, always pointing up (heading-up map).
+        val tipY = centerY - 24.dp.toPx()
+        val baseY = centerY + 16.dp.toPx()
+        val halfWidth = 15.dp.toPx()
+        val vehicle = Path().apply {
+            moveTo(centerX, tipY)
+            lineTo(centerX - halfWidth, baseY)
+            lineTo(centerX, centerY + 7.dp.toPx())
+            lineTo(centerX + halfWidth, baseY)
+            close()
+        }
+        drawPath(vehicle, color = Color(0x4400E5FF), style = Stroke(width = 14.dp.toPx(), join = StrokeJoin.Round))
+        drawPath(vehicle, color = Color(0xFFE5F9FF))
+        drawPath(vehicle, color = Color(0xFF00E5FF), style = Stroke(width = 2.5.dp.toPx(), join = StrokeJoin.Round))
+    }
+}

@@ -297,7 +297,7 @@ internal fun DriveCircleButton(onClick: () -> Unit, color: Color, content: @Comp
 }
 
 @Composable
-private fun DriveCurveBadge(warning: DriveCurveWarning, primary: Boolean) {
+internal fun DriveCurveBadge(warning: DriveCurveWarning, primary: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         CurveWarningSign(
             direction = warning.direction,
@@ -611,7 +611,7 @@ private fun DriveCurrentSpeed(speedKmh: Double, overLimit: Boolean) {
 }
 
 @Composable
-private fun DriveSpeedLimitSign(limitKph: Double, overLimit: Boolean) {
+internal fun DriveSpeedLimitSign(limitKph: Double, overLimit: Boolean) {
     val border = if (overLimit) Color(0xFFFF1744) else Color(0xFFD50000)
     Box(modifier = Modifier.size(58.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {

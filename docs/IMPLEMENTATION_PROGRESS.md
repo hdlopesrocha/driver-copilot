@@ -628,6 +628,21 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   during start/recalculation/GPX connector routing (`OSRM foot` / Valhalla `pedestrian`, 5 km/h fallback speed).
 - Tests added for forced foot profile with a cycle vehicle and walking average speed.
 
+### Phase 33 — Black mirrored windshield "HUD" mode — COMPLETE
+- Added `AppSection.HUD` ("HUD") as a full-black screen whose main content is horizontally mirrored
+  via `graphicsLayer(scaleX = -1f)` so the windshield reflection reads correctly; a subtle
+  non-mirrored menu button remains available for direct touch.
+- `HudMapCanvas` renders a minimalist local heading-up map entirely in Compose Canvas: nearby OSM
+  corridor roads (from the active/loaded route snapshot) in dim grey by road class, a dark road bed
+  along the route, travelled path dimmed, remaining route ahead in bright cyan with glow, destination
+  marker when in view and a white/cyan vehicle chevron. `NavigationUiState.nearbyRoads` is populated
+  from the captured OSM corridor on session start/recalculation/loaded route.
+- HUD overlay reuses symbol warnings (curve + strength, counter-curve, hazards, maneuver arrow,
+  GPS/off-route status), large mirrored speed digits (red when over mapped limit), speed-limit disc,
+  remaining-distance chip and tiny mirrored OSM attribution; rest of the screen stays black.
+- Verified release build, full test suite and emulator smoke check (black HUD, mirrored attribution,
+  heading-up chevron, menu button).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

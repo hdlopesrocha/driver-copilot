@@ -98,6 +98,14 @@ and can be installed directly on Android.
   `foot` / Valhalla `pedestrian`, 5 km/h fallback speed; the profile is preserved for recalculation),
   a symbol HUD with the next pedestrian maneuver arrow, hazards, GPS/off-route alerts and remaining
   distance chip, plus quick symbol buttons to start walking navigation or open Rota completa.
+- **HUD (windshield reflection) mode**: pure-black full-screen display with the entire HUD rendered
+  horizontally mirrored so the reflection in the car windshield is readable. A custom Canvas map
+  draws the captured OSM corridor roads around the vehicle in subtle grey, a black/grey road bed,
+  the remaining route ahead in glowing cyan, the travelled part dimmed, the destination marker and
+  a heading-up vehicle chevron. Shows large current-speed digits, speed-limit disc, curve /
+  counter-curve / hazard / maneuver / GPS warning symbols and remaining distance with minimal text,
+  leaving most of the screen black for low stray light in the reflection. Contains a subtle
+  non-mirrored menu button so the phone remains controllable.
 - **Bicycle mode, GPX and route manager**: select a bicycle, e-bike or e-scooter in the garage or set
   the bicycle routing profile; route planning switches to the bicycle profile, avoids motorways,
   adjusts avoid-unpaved to road vs mountain bikes (offline A* supports bicycle routing; runtime

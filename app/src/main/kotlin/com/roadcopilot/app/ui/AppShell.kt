@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.DirectionsWalk
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -69,6 +70,7 @@ enum class AppSection(val label: String, val icon: ImageVector) {
     MAP("Mapa", Icons.Outlined.Map),
     DRIVE("Conduzir", Icons.Outlined.DirectionsCar),
     PEDESTRIAN("Pedestre", Icons.Outlined.DirectionsWalk),
+    HUD("HUD", Icons.Outlined.Fullscreen),
     ROUTE_OVERVIEW("Rota completa", Icons.Outlined.Navigation),
     ROUTES("Rotas e GPX", Icons.Outlined.Route),
     GARAGE("Garagem", Icons.Outlined.DirectionsCar),
@@ -164,7 +166,7 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                 }
             },
         ) {
-            val fullBleedMap = section == AppSection.MAP || section == AppSection.DRIVE || section == AppSection.PEDESTRIAN
+            val fullBleedMap = section == AppSection.MAP || section == AppSection.DRIVE || section == AppSection.PEDESTRIAN || section == AppSection.HUD
             Scaffold(
                 topBar = {
                     if (!fullBleedMap) {
@@ -217,6 +219,11 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
                         onStartNavigation = { vm.startNavigation() },
+                    )
+                    AppSection.HUD -> HudScreen(
+                        vm = vm,
+                        modifier = modifier,
+                        onOpenMenu = { scope.launch { drawerState.open() } },
                     )
                     AppSection.ROUTE_OVERVIEW -> RouteOverviewScreen(vm, modifier, onOpenMap = { section = AppSection.MAP })
                     AppSection.ROUTES -> RoutesScreen(

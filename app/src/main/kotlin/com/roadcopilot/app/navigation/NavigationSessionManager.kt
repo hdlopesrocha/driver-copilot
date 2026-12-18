@@ -142,6 +142,8 @@ private val DIAGNOSTIC_PARAMETERS = listOf(
     ParameterId.TIRE_PRESSURE_RR, ParameterId.FUEL_LEVEL, ParameterId.BATTERY_STATE_OF_CHARGE, ParameterId.INTAKE_AIR_TEMPERATURE,
 )
 
+data class NearbyRoad(val points: List<GeoPoint>, val roadClass: String? = null)
+
 data class NavigationUiState(
     val active: Boolean = false,
     val planning: Boolean = false,
@@ -171,6 +173,8 @@ data class NavigationUiState(
     val profileType: String = "NORMAL",
     val currentRouteId: String? = null,
     val routeRanking: RouteRanking? = null,
+    /** Road polylines from the captured OSM corridor around the active/loaded route for the HUD map. */
+    val nearbyRoads: List<NearbyRoad> = emptyList(),
 )
 
 /**
@@ -434,6 +438,13 @@ class NavigationSessionManager @Inject constructor(
         throw IllegalStateException("Não foi possível ${if (recalc) "recalcular" else "calcular"} a rota: ${onlineError?.message ?: "erro desconhecido"}")
     }
 
+    private fun nearbyRoadsFrom(corridor: OsmCorridor?): List<NearbyRoad> =
+        corridor?.ways?.mapNotNull { way ->
+            val roadClass = way.tags["highway"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            if (way.points.size < 2) return@mapNotNull null
+            NearbyRoad(way.points, roadClass)
+        }?.take(800) ?: emptyList()
+
     private fun formatMetersShort(meters: Double): String =
         if (meters >= 1000.0) String.format(Locale.US, "%.1f km", meters / 1000.0)
         else "${meters.roundToInt()} m"
@@ -555,6 +566,7 @@ class NavigationSessionManager @Inject constructor(
                 planning = true, error = null, notice = null, origin = origin, originName = originName,
                 destination = trailEnd, destinationName = destinationName, plannedSavedRouteId = null,
                 plannedRoutes = emptyList(), route = null, analysis = null, routeRanking = null,
+                nearbyRoads = emptyList(),
             )
         }
         runCatching {
@@ -597,6 +609,7 @@ class NavigationSessionManager @Inject constructor(
                 planning = true, error = null, notice = null, origin = origin, destination = destination,
                 destinationName = name, originName = originName, plannedSavedRouteId = null,
                 plannedRoutes = emptyList(), route = null, analysis = null, routeRanking = null,
+                nearbyRoads = emptyList(),
             )
         }
         var rallyModeActive = false
@@ -889,6 +902,7 @@ class NavigationSessionManager @Inject constructor(
                 destinationName = entity.destinationName ?: entity.name ?: "Destino",
                 originName = entity.originName, plannedSavedRouteId = entity.id,
                 plannedRoutes = listOf(route), selectedRouteIndex = 0, route = route,
+                nearbyRoads = nearbyRoadsFrom(loaded.request.corridor),
                 offlineRouteUsed = true, offlineMode = !isNetworkAvailable(), routeRanking = null,
                 notice = "Rota carregada do gestor de rotas. Toque em Iniciar navegação para navegar.",
             )
@@ -1133,6 +1147,7 @@ class NavigationSessionManager @Inject constructor(
                     gpsPosition = null, gpsBearingDegrees = null,
                     currentRouteId = routeId, profileName = profile.name, profileType = profile.profileType.name,
                     snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null, plannedSavedRouteId = null,
+                    nearbyRoads = nearbyRoadsFrom(request?.corridor),
                 )
             }
             NavigationService.start(
@@ -1671,6 +1686,7 @@ class NavigationSessionManager @Inject constructor(
                     plannedRoutes = listOf(route), notice = notice ?: defaultNotice,
                     offlineRouteUsed = offlineUsed, routeRanking = null,
                     origin = origin, originName = "Posição atual", destination = dest,
+                    nearbyRoads = nearbyRoadsFrom(request.corridor),
                 )
             }
         } catch (e: Exception) {
