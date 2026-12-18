@@ -1,0 +1,142 @@
+name: Normalize release APK asset names
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/fix-release-assets.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  normalize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rename release APK assets across all releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import tempfile
+
+          repo = os.environ["REPO"]
+          env = dict(os.environ)
+
+          def gh(*args, input_text=None):
+              return subprocess.check_output(["gh", *args], text=True, env=env, input=input_text)
+
+          def api(path):
+              return json.loads(gh("api", path))
+
+          releases = api(f"repos/{repo}/releases?per_page=100")
+          def semver(tag):
+              try:
+                  return tuple(int(x) for x in tag.lstrip("v").split("."))
+              except Exception:
+                  return None
+
+          version_releases = [r for r in releases if not r.get("draft") and semver(r.get("tag_name", ""))]
+          latest = max(version_releases, key=lambda r: semver(r["tag_name"])) if version_releases else None
+          work = pathlib.Path(tempfile.mkdtemp(prefix="release-fix-"))
+
+          def download(url, dest):
+              subprocess.check_call(["curl", "-fsSL", "--retry", "3", "--retry-delay", "3", "-o", str(dest), url])
+
+          for r in sorted(version_releases, key=lambda x: semver(x["tag_name"])):
+              tag = r["tag_name"]
+              assets = {a["name"]: a for a in r.get("assets", [])}
+              target = f"RoadCopilot-{tag}.apk"
+              alias = "RoadCopilot-latest.apk"
+              is_latest = latest is not None and tag == latest["tag_name"]
+              print(f"== {tag} latest={is_latest} assets={sorted(assets)}", flush=True)
+
+              source_name = None
+              for candidate in (target, "app-release-unsigned.apk", "RoadCopilot-latest.apk", alias):
+                  if candidate in assets:
+                      source_name = candidate
+                      break
+              if source_name is None:
+                  source_name = next((n for n in assets if n.lower().endswith(".apk") and "release" in n.lower()), None)
+              if source_name is None:
+                  print(f"skip {tag}: no release APK asset", flush=True)
+                  continue
+
+              apk_path = work / f"{tag}-source.apk"
+              download(assets[source_name]["browser_download_url"], apk_path)
+              sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+
+              def upload(file_name, path_override=None):
+                  upload_path = work / file_name
+                  if path_override is not None:
+                      upload_path.write_bytes(path_override.read_bytes())
+                  elif not upload_path.exists():
+                      upload_path.write_bytes(apk_path.read_bytes())
+                  subprocess.check_call(["gh", "release", "upload", tag, str(upload_path), "--clobber"], env=env)
+                  print(f"uploaded {tag}/{file_name}", flush=True)
+
+              if target not in assets:
+                  upload(target)
+              if is_latest and alias not in assets:
+                  upload(alias)
+
+              # Preserve existing checksums for unchanged non-APK assets (e.g. national pack).
+              entries = {}
+              old_sums = work / f"{tag}-SHA256SUMS.txt"
+              if "SHA256SUMS.txt" in assets:
+                  try:
+                      download(assets["SHA256SUMS.txt"]["browser_download_url"], old_sums)
+                      for line in old_sums.read_text().splitlines():
+                          parts = line.split(None, 1)
+                          if len(parts) != 2:
+                              continue
+                          digest, name = parts[0].strip(), parts[1].strip().lstrip("*")
+                          if name.lower().endswith(".apk") or name == "SHA256SUMS.txt":
+                              continue
+                          entries[name] = digest
+                  except Exception as e:
+                      print(f"checksum read warning {tag}: {e}", flush=True)
+              entries[target] = sha
+              if is_latest:
+                  entries[alias] = sha
+              sums_path = work / f"{tag}-SHA256SUMS-new.txt"
+              sums_path.write_text("".join(f"{entries[n]}  {n}\n" for n in sorted(entries)))
+              # Upload with the expected file name so gh uses its basename.
+              final_sums_dir = work / f"sums-{tag}"
+              final_sums_dir.mkdir(exist_ok=True)
+              (final_sums_dir / "SHA256SUMS.txt").write_bytes(sums_path.read_bytes())
+              subprocess.check_call(["gh", "release", "upload", tag, str(final_sums_dir / "SHA256SUMS.txt"), "--clobber"], env=env)
+              print(f"updated checksums {tag}", flush=True)
+
+              # Remove legacy/debug APK assets now that the versioned release APK exists.
+              refreshed = api(f"repos/{repo}/releases/{r['id']}")
+              for a in refreshed.get("assets", []):
+                  name = a["name"]
+                  if not name.lower().endswith(".apk"):
+                      continue
+                  if name == target or (is_latest and name == alias):
+                      continue
+                  subprocess.check_call(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], env=env)
+                  print(f"deleted {tag}/{name}", flush=True)
+
+              # Update release notes to reference the new asset names.
+              body = refreshed.get("body") or ""
+              new_body = body.replace("app-release-unsigned.apk", target)
+              new_body = "\n".join(line for line in new_body.splitlines() if "app-debug.apk" not in line)
+              if is_latest and alias not in new_body:
+                  new_body = new_body.rstrip() + f"\n- `{alias}` — stable alias of the latest release APK.\n"
+              if new_body != body:
+                  body_file = work / f"{tag}-body.json"
+                  body_file.write_text(json.dumps({"body": new_body}))
+                  subprocess.check_call(["gh", "api", "-X", "PATCH", f"repos/{repo}/releases/{r['id']}", "--input", str(body_file)], env=env)
+                  print(f"updated notes {tag}", flush=True)
+          print("normalization complete", flush=True)
+          PY

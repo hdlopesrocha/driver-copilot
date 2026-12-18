@@ -93,16 +93,19 @@ jobs:
 
       - name: Collect release assets and checksums
         run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
           mkdir -p release-assets
           test -f app/build/outputs/apk/release/app-release-unsigned.apk
-          cp app/build/outputs/apk/release/app-release-unsigned.apk release-assets/app-release-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "release-assets/RoadCopilot-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "release-assets/RoadCopilot-latest.apk"
           cp build/portugal-national-pack.zip release-assets/portugal-national-pack.zip
           if find release-assets -iname '*debug*' | grep -q .; then
             echo "Debug artifacts are not allowed in releases" >&2
             exit 1
           fi
           cd release-assets
-          sha256sum app-release-unsigned.apk portugal-national-pack.zip > SHA256SUMS.txt
+          sha256sum "RoadCopilot-${TAG}.apk" RoadCopilot-latest.apk portugal-national-pack.zip > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -115,9 +118,10 @@ jobs:
             Automated Android release of Road Copilot.
 
             ## Assets
-            - `app-release-unsigned.apk` — release build (`isDebuggable = false`), unsigned; sign it with your own keystore before installing. Debug APKs are not published.
+            - `RoadCopilot-${{ github.event.inputs.tag || github.ref_name }}.apk` — versioned release build (`isDebuggable = false`), unsigned; sign it with your own keystore before installing. Debug APKs are not published.
+            - `RoadCopilot-latest.apk` — stable alias of the same release APK for latest-release download links.
             - `portugal-national-pack.zip` — self-contained Portugal offline pack (Geofabrik/OSM classified road graph and own simplified vector basemap), downloadable from *Mapas offline → Mapas da Europa*.
-            - `SHA256SUMS.txt` — SHA-256 checksums for the release APK and the national pack.
+            - `SHA256SUMS.txt` — SHA-256 checksums for the release APKs and the national pack.
 
             ## European offline maps and Rally mode
             - *Mapas offline* now lists 53 European Geofabrik extracts (countries plus Azores/Alps/DACH/Britain–Ireland aggregates); users choose which maps to download, update, cancel or delete, and several countries can be installed simultaneously with automatic pack selection for routing and the local basemap.

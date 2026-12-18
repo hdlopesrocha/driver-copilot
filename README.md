@@ -44,7 +44,8 @@ the `gh-pages` branch:
 
 - Website: <https://hdlopesrocha.github.io/driver-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/driver-copilot/releases>
-- Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-release-unsigned.apk>
+- Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/RoadCopilot-latest.apk>
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.2.apk`)
 
 ```bash
 cd site
@@ -54,9 +55,10 @@ npm run dev                    # local preview at http://localhost:5173/driver-c
 ```
 
 APKs are built and attached to a GitHub Release by the workflow `.github/workflows/android-release.yml`
-when a version tag is pushed (for example `v1.1.0`). The workflow builds only the release variant
-(`isDebuggable = false`) and publishes `app-release-unsigned.apk`, `portugal-national-pack.zip` and
-`SHA256SUMS.txt`; debug APKs are never published. Additional European
+when a version tag is pushed (for example `v1.3.2`). The workflow builds only the release variant
+(`isDebuggable = false`) and publishes `RoadCopilot-vX.Y.Z.apk` (from the tag), a
+`RoadCopilot-latest.apk` alias, `portugal-national-pack.zip` and `SHA256SUMS.txt`; debug APKs are
+never published. Release assets are named `RoadCopilot-vX.Y.Z.apk` across all releases. Additional European
 country/rally packs are built on demand by `.github/workflows/europe-maps.yml` (Actions → *European
 offline maps* → *Run workflow*, choosing comma-separated Geofabrik slugs such as `spain,luxembourg`
 and `standard`, `rally` or `both`) and attached to the `maps-europe` release. The Vue download section queries the GitHub Releases

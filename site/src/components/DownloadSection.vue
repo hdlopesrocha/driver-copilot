@@ -10,7 +10,7 @@ const release = ref(null)
 const errorText = ref('')
 
 const fallbackAssets = [
-  { name: 'app-release-unsigned.apk', url: `https://github.com/${REPO}/releases/latest/download/app-release-unsigned.apk`, primary: true },
+  { name: 'RoadCopilot-latest.apk', url: `https://github.com/${REPO}/releases/latest/download/RoadCopilot-latest.apk`, primary: true },
 ]
 
 async function loadRelease() {
@@ -42,7 +42,9 @@ onMounted(loadRelease)
 
 function assetMeta(name) {
   const lower = name.toLowerCase()
-  if (lower.includes('release')) return { ...d.assets.release, icon: 'download', primary: true }
+  if (lower.includes('latest') && lower.endsWith('.apk')) return { ...d.assets.latestAlias, icon: 'download', primary: false }
+  if (lower.startsWith('roadcopilot-') && lower.endsWith('.apk')) return { ...d.assets.release, icon: 'download', primary: true }
+  if (lower.includes('release') && lower.endsWith('.apk')) return { ...d.assets.release, icon: 'download', primary: true }
   if (lower.includes('sha256') || lower.includes('checksum')) return { ...d.assets.checksum, icon: 'shield', primary: false }
   return { ...d.assets.other, icon: 'file', primary: false }
 }
@@ -78,6 +80,8 @@ const assets = computed(() => {
 const apkAssets = computed(() => assets.value.filter(a => a.name.toLowerCase().endsWith('.apk')))
 const otherAssets = computed(() => assets.value.filter(a => !a.name.toLowerCase().endsWith('.apk')))
 const preferredApk = computed(() => {
+  const versioned = apkAssets.value.find(a => /^RoadCopilot-v\d+\.\d+\.\d+\.apk$/i.test(a.name))
+  if (versioned) return versioned
   const releaseAsset = apkAssets.value.find(a => a.name.toLowerCase().includes('release'))
   return releaseAsset || apkAssets.value[0] || null
 })

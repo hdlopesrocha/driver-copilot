@@ -6,7 +6,7 @@ import { content, REPO_URL } from '../content.js'
 
 const { tr } = inject('site')
 const hero = content.hero
-const latestApkUrl = `https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-release-unsigned.apk`
+const latestApkUrl = `https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/RoadCopilot-latest.apk`
 </script>
 
 <template>

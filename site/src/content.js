@@ -219,7 +219,11 @@ export const content = {
     assets: {
       release: {
         title: L('Release APK (unsigned)', 'APK de release (não assinado)'),
-        desc: L('Optimised release variant. It is unsigned — sign it with your own keystore before installing/distributing.', 'Variante de release otimizada. Não está assinado — assine-o com a sua própria keystore antes de instalar/distribuir.'),
+        desc: L('Versioned release build (RoadCopilot-vX.Y.Z.apk). It is unsigned — sign it with your own keystore before installing/distributing.', 'Build de release versionado (RoadCopilot-vX.Y.Z.apk). Não está assinado — assine-o com a sua própria keystore antes de instalar/distribuir.'),
+      },
+      latestAlias: {
+        title: L('Latest alias', 'Alias mais recente'),
+        desc: L('Stable RoadCopilot-latest.apk alias pointing to this release APK.', 'Alias estável RoadCopilot-latest.apk para o APK desta release.'),
       },
       checksum: { title: L('SHA-256 checksums', 'Checksums SHA-256'), desc: L('Verify the downloaded files against the published checksums.', 'Verifique os ficheiros descarregados face aos checksums publicados.') },
       other: { title: L('Release asset', 'Ficheiro da release'), desc: L('Attached to the GitHub release.', 'Anexado à release do GitHub.') },
