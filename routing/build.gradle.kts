@@ -17,6 +17,7 @@ kotlin {
 dependencies {
     api(project(":core:geo"))
     api(project(":core:network"))
+    api(project(":core:vehicle"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)

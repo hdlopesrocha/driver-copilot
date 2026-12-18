@@ -48,7 +48,9 @@ class OfflineRouter(
     private data class SearchPath(val edges: List<GraphEdge>, val costSeconds: Double, val drivingSeconds: Double)
 
     fun route(request: RouteRequest): Result<OfflineRouteResult> = runCatching {
-        if (request.profile != RoutingProfile.CAR) error("Apenas o perfil de automóvel é suportado fora de linha.")
+        if (request.profile != RoutingProfile.CAR && request.profile != RoutingProfile.BICYCLE) {
+            error("Apenas os perfis de automóvel e bicicleta são suportados fora de linha.")
+        }
         if (request.waypoints.isNotEmpty()) error("Paragens intermédias não são suportadas no cálculo offline.")
         if (graph.edges.isEmpty() || graph.nodes.isEmpty()) error("Não existem dados de estrada descarregados para esta região.")
         val fromSnap = nearestNode(request.origin) ?: error("O ponto de partida está a mais de ${maxSnapDistanceMeters.toInt()} m da rede rodoviária descarregada.")
@@ -99,11 +101,33 @@ class OfflineRouter(
     }
 
     private fun edgeAllowed(edge: GraphEdge, request: RouteRequest): Boolean {
+        if (request.profile == RoutingProfile.BICYCLE) {
+            if (!OfflineGraphBuilder.isBicycleGraphClass(edge.roadClass)) return false
+            return BicycleRouting.isAllowedClass(edge.roadClass, request.avoidUnpaved && !request.rallyMode, edge.paved)
+        }
+        if (!OfflineGraphBuilder.isCarGraphClass(edge.roadClass)) return false
         if (request.avoidTolls && edge.toll) return false
         if (request.avoidHighways && (edge.roadClass == "motorway" || edge.roadClass == "trunk" || edge.roadClass.endsWith("_link"))) return false
         if (request.avoidUnpaved && !request.rallyMode && edge.paved == false) return false
         return true
     }
+
+    private fun edgeTravelSeconds(edge: GraphEdge, request: RouteRequest): Double =
+        if (request.profile == RoutingProfile.BICYCLE) {
+            val speed = BicycleRouting.speedKmh(edge.roadClass, edge.paved)
+            edge.distanceMeters / (speed / 3.6)
+        } else edge.distanceMeters / (edge.speedKmh / 3.6)
+
+    private fun edgeCostSeconds(edge: GraphEdge, request: RouteRequest): Double =
+        if (request.profile == RoutingProfile.BICYCLE) {
+            edgeTravelSeconds(edge, request) * BicycleRouting.costMultiplier(edge.roadClass)
+        } else {
+            val rallyFactor = if (request.rallyMode) RallyRouting.multiplier(edge.paved, edge.roadClass) else 1.0
+            edgeTravelSeconds(edge, request) * rallyFactor
+        }
+
+    private fun maxSpeedMpsFor(request: RouteRequest): Double =
+        if (request.profile == RoutingProfile.BICYCLE) BicycleRouting.MAX_SPEED_MPS else maxSpeedMps
 
     private fun turnAllowed(viaNodeId: Long, incomingWayId: Long, outgoingWayId: Long): Boolean {
         if (incomingWayId == 0L) return true
@@ -133,7 +157,8 @@ class OfflineRouter(
         val start = StateKey(from, 0L)
         gScore[start] = 0.0
         var sequence = 0L
-        queue.add(QueueEntry(heuristic(graph.nodes.getValue(from), targetPoint), 0.0, start, sequence++))
+        val maxHeuristicMps = maxSpeedMpsFor(request)
+        queue.add(QueueEntry(heuristic(graph.nodes.getValue(from), targetPoint, maxHeuristicMps), 0.0, start, sequence++))
         var goal: StateKey? = null
         while (queue.isNotEmpty()) {
             val current = queue.poll()
@@ -145,15 +170,14 @@ class OfflineRouter(
                 if (!turnAllowed(current.key.nodeId, current.key.incomingWayId, edge.wayId)) continue
                 val nextPoint = graph.nodes[edge.to] ?: continue
                 val turnPenalty = if (current.key.incomingWayId != 0L && current.key.incomingWayId != edge.wayId) TURN_PENALTY_SECONDS else 0.0
-                val rallyFactor = if (request.rallyMode) RallyRouting.multiplier(edge.paved, edge.roadClass) else 1.0
-                val edgeTime = edge.distanceMeters / (edge.speedKmh / 3.6) * rallyFactor
+                val edgeTime = edgeCostSeconds(edge, request)
                 val nextKey = StateKey(edge.to, edge.wayId)
                 val tentative = best + edgeTime + turnPenalty
                 val existing = gScore[nextKey]
                 if (existing == null || tentative < existing - 1e-9) {
                     gScore[nextKey] = tentative
                     cameFrom[nextKey] = Prev(current.key, edge.id)
-                    queue.add(QueueEntry(tentative + heuristic(nextPoint, targetPoint), tentative, nextKey, sequence++))
+                    queue.add(QueueEntry(tentative + heuristic(nextPoint, targetPoint, maxHeuristicMps), tentative, nextKey, sequence++))
                 }
             }
         }
@@ -167,12 +191,12 @@ class OfflineRouter(
             cursor = prev.key
         }
         val edges = edgesReversed.reversed()
-        val driving = edges.sumOf { it.distanceMeters / (it.speedKmh / 3.6) }
+        val driving = edges.sumOf { edgeTravelSeconds(it, request) }
         return SearchPath(edges, gScore.getValue(end), driving)
     }
 
     /** Admissible heuristic: straight-line distance divided by the fastest speed in the graph. */
-    private fun heuristic(from: GeoPoint, to: GeoPoint): Double = GeoMath.haversineMeters(from, to) / maxSpeedMps
+    private fun heuristic(from: GeoPoint, to: GeoPoint, maxMps: Double = maxSpeedMps): Double = GeoMath.haversineMeters(from, to) / maxMps
 
     private fun buildRoute(edges: List<GraphEdge>, request: RouteRequest, snapped: Boolean): Route {
         val lang = request.language
@@ -180,7 +204,7 @@ class OfflineRouter(
         coordinates.add(graph.nodes.getValue(edges.first().from))
         edges.forEach { coordinates.add(graph.nodes.getValue(it.to)) }
         val distance = edges.sumOf { it.distanceMeters }
-        val duration = edges.sumOf { it.distanceMeters / (it.speedKmh / 3.6) }
+        val duration = edges.sumOf { edgeTravelSeconds(it, request) }
 
         // Group consecutive edges of the same way/name into instruction steps.
         data class Group(val edges: MutableList<GraphEdge> = ArrayList(), var name: String? = null, var wayId: Long = -1, var roadClass: String = "")
@@ -198,7 +222,7 @@ class OfflineRouter(
         for ((index, group) in groups.withIndex()) {
             val groupStart = cumulative
             val groupDistance = group.edges.sumOf { it.distanceMeters }
-            val groupDuration = group.edges.sumOf { it.distanceMeters / (it.speedKmh / 3.6) }
+            val groupDuration = group.edges.sumOf { edgeTravelSeconds(it, request) }
             cumulative += groupDistance
             val geometry = ArrayList<GeoPoint>()
             geometry.add(graph.nodes.getValue(group.edges.first().from))
@@ -241,7 +265,7 @@ class OfflineRouter(
             ),
         )
         return Route(
-            providerId = "offline", profile = RoutingProfile.CAR, geometry = coordinates, distanceMeters = distance,
+            providerId = "offline", profile = request.profile, geometry = coordinates, distanceMeters = distance,
             durationSeconds = duration, steps = steps, attribution = "© OpenStreetMap contributors (ODbL)",
             avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways, avoidUnpaved = request.avoidUnpaved,
             rallyMode = request.rallyMode, isOffline = true, dataSource = "Offline road graph" + if (graph.regionName.isNotBlank()) " (${graph.regionName})" else "",

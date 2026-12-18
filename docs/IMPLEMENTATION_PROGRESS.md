@@ -24,7 +24,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Portugal / European national offline packs | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` generalized for all 53 Geofabrik Europe entries (countries + Azores/Alps/DACH/Britain–Ireland), generic Natural Earth selection by actual feature geometry, `includesTracks` rally packs and catalog-driven URLs. Portugal v1.0.4 stats retained (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 restrictions, 103.1 MiB graph, ~54 MB zip). Emulator: catalog search/filter, Andorra rally pack download from local HTTP server (`rally-andorra.zip`), coexistence with Portugal, local basemap rendering with track/paved classes, stale-GPS focus and offline route planning/active navigation with Rally mode. |
 | European maps / Rally mode | **Implemented and unit-tested**: 53-entry `EuropePackCatalog` with accent-insensitive search, standard/rally URLs and configurable base URL; multi-map `NationalPackManager` and routing/basemap pack selection; Rally mode weighting in both offline routers (unpaved/track ×1 vs paved motorway/trunk ×8, primary/secondary ×5, tertiary ×3.5, local ×2.5), snapshot persistence, UI badge/caution and Settings switch. Differential dirt-vs-paved route selection verified by unit tests in `OfflineRouterTest` and `CompactNationalGraphTest`; emulator UI download + rally route planning verified. |
 | Automatic current-region download | **Implemented and emulator verified**: opt-in `autoDownloadCurrentRegion` setting (and 1–15 km radius), `CurrentRegionAutoDownloader` monitors settings/connectivity/location while the app process is alive, checks validated Internet and location permission, skips existing covering regions, delegates to `OfflineRegionManager.createRegion`/WorkManager; status shown in UI. Unit tests cover policy/request coverage; emulator showed waiting status with Wi-Fi/data off and automatic creation of `Região automática 38.722, -9.139` after Wi-Fi became validated. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 offline recalculation on off-route deviation; v1.1.5 map-first navigation UI with full-route tab; v1.1.6 current release with clean map screen, menu-based `Mapa`/`Rota completa` sections and customizable map overlays (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 offline recalculation on off-route deviation; v1.1.5 map-first navigation UI with full-route tab; v1.1.6 clean map screen, menu-based `Mapa`/`Rota completa` sections and customizable map overlays; v1.2.0 current release with bicycle mode, GPX/route manager, vehicle garage/catalog, vehicle selection and vehicle-aware gear/route options (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
 
 ## Phases
 
@@ -477,6 +477,47 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   confirmed the clean map, drawer entries `Mapa` / `Rota completa`, route-overview empty state and
   the overlay customization card in Settings.
 
+### Phase 24 — Bicycle mode, GPX route manager, vehicle garage and vehicle-aware route/gear options — COMPLETE (build + emulator smoke verified)
+- **Bicycle mode**: `VehicleType` (CAR/VAN/MOTORCYCLE/BICYCLE/E_BIKE/E_SCOOTER), `BikeType` (ROAD/MOUNTAIN/HYBRID)
+  and vehicle properties (chainring/cassette teeth, weight, max load, consumption, battery/Wh-km)
+  added to `VehicleConfig`, with Room schema v5 migration (`MIGRATION_4_5`) and profile JSON
+  serialization. `RoutePlanPolicy` maps cycle-like vehicles/profile to `RoutingProfile.BICYCLE`,
+  forces no-motorways, adjusts avoid-unpaved for road/e-scooter vs mountain and disables Rally.
+  Both offline routers (`OfflineRouter`, `CompactNationalRouter`) now route bicycles with
+  cycle-friendly speeds/cost multipliers; `OfflineGraphBuilder` includes bicycle-accessible
+  cycleway/path/footway edges (car router filters them) and compact graph road-class table extended.
+- **GPX & route manager**: `GpxCodec` parses `trkpt`/`rtept` (with optional `<ele>`), builds routes
+  with synthesized depart/arrive steps and exports GPX with interpolated elevation; tests cover
+  track/route parsing, invalid files, elevation and roundtrip. New `Rotas e GPX` drawer screen
+  imports via storage picker, saves current planned/active route with snapshot, lists saved routes,
+  loads into `Rota completa` (`loadSavedRouteForPlanning`), starts navigation from snapshot, exports
+  GPX and deletes. Emulator verified real GPX import from Downloads (`Teste GPX Emulador`, 1.0 km,
+  bicycle profile, snapshot available) and load into route screen.
+- **Vehicle garage & catalog**: `VehicleCatalog` includes a complete searchable catalog (accent-
+  insensitive and type-filterable) of cars, vans, motorcycles, road/mountain/hybrid bicycles,
+  e-bikes and e-scooters with indicative complete properties (torque curves, gear ratios/final
+  drive, wheel radius, mass/load, consumption or Wh/km, chainring/cassette teeth). New `Garagem`
+  drawer screen shows active vehicle properties, catalog search/add/select/edit and user vehicles;
+  shared `VehicleEditorDialog` edits all properties including bicycle teeth, bike type, mass/load,
+  torque curve and energy data. `AppContainer.deleteVehicle` protects default/active vehicle.
+- **Vehicle selection & route options**: `RouteOverviewContent` now offers vehicle chips, route-type
+  chips (`RouteStrategy`: Recomendada, Mais curta, Menos subida, Estrada, Mais fácil, Menor consumo,
+  Sem portagens, Sem autoestradas) adapted per vehicle, cargo load field, origin/destination search
+  planner, automatic replan on vehicle/strategy change, and replan button for cargo changes. Provider
+  requests, offline routers and `IntelligentRoutePlanner` use normalized options; ranking includes
+  per-strategy ordering with elevation samples fetched online for `LOWEST_ELEVATION`, toll/motorway
+  fractions from road segments, and `VehicleEnergyEstimator` (fuel L, electric Wh, bicycle/E-bike/
+  scooter effort) for `LOWEST_CONSUMPTION`; tests cover all strategies and bicycle energy ranking.
+- **Vehicle-aware gear advisor**: `VehicleShiftModel` implements no-OBD car gear choice from speed,
+  grade, cargo, mass, ratios/final drive, wheel radius and torque curve (plus automatic-box advice),
+  OBD complement gear inference from RPM/speed/ratios, and bicycle cadence/ratio advice using
+  chainring/cassette teeth and bike type (road/mountain/hybrid, e-bike) with cadence and development;
+  e-scooters get no-gear/energy advice. `GearRecommendation` carries chainring/sprocket/cadence/
+  development/model flag; dashboard gear card displays them and hides manual car gear controls for
+  bicycles. Cargo load is passed from settings into live evaluation; emulator smoke verified bicycle
+  active navigation with clean HUD and vehicle screen without crashes.
+- Build/test verified: **239 tests, 36 classes, 0 failures**; debug/release APK build.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).
@@ -491,7 +532,7 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
    reconnect and DTC flows.
 3. Test Android Auto on a real head unit (Desktop Head Unit run verified); restrict host validator for Play;
    consider map tile rendering and adding RPM/coolant/fuel to permitted templates.
-4. Instrumented tests: Room DAO/migration tests (including MIGRATION_3_4, replay/memory/learning
+4. Instrumented tests: Room DAO/migration tests (including MIGRATION_3_4 and MIGRATION_4_5, replay/memory/learning
    tables), Compose UI tests for the Inteligência/Trips/Navigation screens, TelemetryRepository
    persistence, 3D replay rendering and simulator playback.
 5. Live provider tests and production-grade defaults/self-hosted endpoints; verify Overpass bbox,

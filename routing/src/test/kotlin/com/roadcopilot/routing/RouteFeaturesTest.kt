@@ -1,0 +1,107 @@
+package com.roadcopilot.routing
+
+import com.roadcopilot.vehicle.BikeType
+import com.roadcopilot.vehicle.VehicleCatalog
+import com.roadcopilot.vehicle.VehicleConfig
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RouteFeaturesTest {
+    @Test
+    fun routePolicyAdaptsProfileAndAvoidFlagsToVehicle() {
+        val car = VehicleConfig()
+        val golf = VehicleConfig(vehicleType = com.roadcopilot.vehicle.VehicleType.CAR)
+        val roadBike = VehicleCatalog.byId("trek-domane-al2")!!.toConfig("p-road")
+        val mtb = VehicleCatalog.byId("trek-marlin-6")!!.toConfig("p-mtb")
+        val scooter = VehicleCatalog.byId("xiaomi-mi-pro-2")!!.toConfig("p-scooter")
+        val requested = RoutePlanOptions(profile = RoutingProfile.CAR, strategy = RouteStrategy.BALANCED, rallyMode = true)
+
+        val carOptions = RoutePlanPolicy.normalize(requested, car)
+        assertEquals(RoutingProfile.CAR, carOptions.profile)
+        assertTrue(carOptions.rallyMode)
+        assertFalse(carOptions.avoidHighways)
+
+        val bikeOptions = RoutePlanPolicy.normalize(requested, roadBike)
+        assertEquals(RoutingProfile.BICYCLE, bikeOptions.profile)
+        assertTrue(bikeOptions.avoidHighways)
+        assertTrue(bikeOptions.avoidUnpaved)
+        assertFalse(bikeOptions.rallyMode)
+
+        val mtbOptions = RoutePlanPolicy.normalize(requested, mtb)
+        assertEquals(RoutingProfile.BICYCLE, mtbOptions.profile)
+        assertTrue(mtbOptions.avoidHighways)
+        assertFalse(mtbOptions.avoidUnpaved)
+
+        val mtbRoad = RoutePlanPolicy.normalize(requested.copy(strategy = RouteStrategy.ROAD), mtb)
+        assertTrue(mtbRoad.avoidUnpaved)
+
+        val scooterOptions = RoutePlanPolicy.normalize(requested, scooter)
+        assertEquals(RoutingProfile.BICYCLE, scooterOptions.profile)
+        assertTrue(scooterOptions.avoidUnpaved)
+
+        val noTolls = RoutePlanPolicy.normalize(requested.copy(strategy = RouteStrategy.NO_TOLLS), golf)
+        assertTrue(noTolls.avoidTolls)
+        assertTrue(RouteStrategy.NO_TOLLS !in RoutePlanPolicy.supportedStrategies(RoutingProfile.CAR, roadBike))
+        assertTrue(RouteStrategy.NO_TOLLS in RoutePlanPolicy.supportedStrategies(RoutingProfile.CAR, golf))
+    }
+
+    @Test
+    fun gpxParseTrackAndRoutePointsWithElevation() {
+        val xml = """
+            <?xml version="1.0"?>
+            <gpx version="1.1" creator="test">
+              <metadata><name>Volta ao parque</name></metadata>
+              <trk><trkseg>
+                <trkpt lat="38.7000" lon="-9.1400"><ele>50</ele></trkpt>
+                <trkpt lat="38.7010" lon="-9.1400"><ele>55</ele></trkpt>
+                <trkpt lat="38.7020" lon="-9.1410"><ele>62</ele></trkpt>
+              </trkseg></trk>
+            </gpx>
+        """.trimIndent()
+        val track = GpxCodec.parse(xml)
+        assertEquals("Volta ao parque", track.name)
+        assertEquals(3, track.points.size)
+        assertEquals(62.0, track.points[2].elevationMeters!!, 1e-9)
+        val route = GpxCodec.toRoute(track, RoutingProfile.BICYCLE, speedKmh = 18.0)
+        assertEquals(RoutingProfile.BICYCLE, route.profile)
+        assertEquals(2, route.steps.size)
+        assertEquals(ManeuverType.DEPART, route.steps[0].maneuverType)
+        assertEquals(ManeuverType.ARRIVE, route.steps[1].maneuverType)
+        assertTrue(route.distanceMeters > 200.0)
+        assertTrue(route.durationSeconds > 30.0)
+        val samples = GpxCodec.elevationSamples(track)
+        assertNotNull(samples)
+        assertEquals(3, samples!!.size)
+        assertEquals(50.0, samples.first().second, 1e-9)
+    }
+
+    @Test
+    fun gpxParseRteptAndRejectInvalid() {
+        val xml = """<gpx><rte><name>Rota</name><rtept lat="40.0" lon="-8.0"/><rtept lat="40.1" lon="-8.1"/></rte></gpx>"""
+        val track = GpxCodec.parse(xml)
+        assertEquals(2, track.points.size)
+        assertNull(GpxCodec.elevationSamples(track))
+        assertTrue(runCatching { GpxCodec.parse("<gpx></gpx>") }.isFailure)
+        assertTrue(runCatching { GpxCodec.parse("not xml") }.isFailure)
+        assertTrue(runCatching { GpxCodec.parse("<html></html>") }.isFailure)
+    }
+
+    @Test
+    fun gpxEncodeRoundTripsGeometryAndName() {
+        val geometry = listOf(
+            com.roadcopilot.geo.GeoPoint(38.72, -9.14),
+            com.roadcopilot.geo.GeoPoint(38.73, -9.13),
+            com.roadcopilot.geo.GeoPoint(38.74, -9.12),
+        )
+        val xml = GpxCodec.encode("Rota & teste", geometry, listOf(0.0 to 10.0, 1500.0 to 20.0, 3000.0 to 30.0))
+        val parsed = GpxCodec.parse(xml)
+        assertEquals("Rota & teste", parsed.name)
+        assertEquals(3, parsed.points.size)
+        assertEquals(38.73, parsed.points[1].latitude, 1e-6)
+        assertNotNull(parsed.points[1].elevationMeters)
+    }
+}

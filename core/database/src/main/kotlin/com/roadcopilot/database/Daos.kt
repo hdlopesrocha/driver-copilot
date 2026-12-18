@@ -40,6 +40,9 @@ interface VehicleProfileDao {
     @Query("SELECT * FROM vehicle_profiles WHERE vehicleId = :vehicleId ORDER BY updatedAt DESC")
     fun observeForVehicle(vehicleId: String): Flow<List<VehicleProfileEntity>>
 
+    @Query("SELECT * FROM vehicle_profiles ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<VehicleProfileEntity>>
+
     @Query("SELECT * FROM vehicle_profiles WHERE vehicleId = :vehicleId ORDER BY updatedAt DESC LIMIT 1")
     suspend fun getLatestForVehicle(vehicleId: String): VehicleProfileEntity?
 
@@ -500,7 +503,7 @@ interface IntelligenceDao {
         RoadMemoryFeatureEntity::class, RoadMemorySegmentEntity::class, TripReplayEntity::class, TripReplayFrameEntity::class,
         PredictiveRiskEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class RoadCopilotDatabase : RoomDatabase() {
@@ -590,7 +593,25 @@ abstract class RoadCopilotDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        /**
+         * Schema 5 adds vehicle category/bicycle properties and consumption/energy fields used by
+         * bicycle mode, the vehicle catalog and vehicle-aware gear/route recommendations.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN vehicleType TEXT NOT NULL DEFAULT 'CAR'")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN bikeType TEXT")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN chainringsJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN cassetteJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN curbWeightKg REAL")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN maxLoadKg REAL")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN typicalConsumptionL100 REAL")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN batteryCapacityWh REAL")
+                db.execSQL("ALTER TABLE vehicle_profiles ADD COLUMN typicalWhPerKm REAL")
+            }
+        }
+
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         fun create(context: android.content.Context): RoadCopilotDatabase =
             androidx.room.Room.databaseBuilder(context.applicationContext, RoadCopilotDatabase::class.java, DATABASE_NAME)

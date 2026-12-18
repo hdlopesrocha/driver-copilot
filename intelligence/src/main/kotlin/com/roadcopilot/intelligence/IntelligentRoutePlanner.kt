@@ -7,6 +7,7 @@ import com.roadcopilot.hazard.MappingStatus
 import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.ProfileType
 import com.roadcopilot.routing.Route
+import com.roadcopilot.routing.RouteStrategy
 import com.roadcopilot.road.RouteAnalysis
 import com.roadcopilot.vehicle.VehicleConfig
 import java.util.Locale
@@ -54,6 +55,12 @@ data class ScoredRoute(
     val summaryEn: String,
     val safetyGuardApplied: Boolean = false,
     val rank: Int = 0,
+    val totalAscentMeters: Double? = null,
+    val unpavedFraction: Double = 0.0,
+    val motorwayFraction: Double = 0.0,
+    val tollFraction: Double = 0.0,
+    val energyMetric: Double? = null,
+    val energyUnitLabel: String? = null,
 )
 
 data class RouteRanking(
@@ -63,6 +70,7 @@ data class RouteRanking(
     val explanationEn: String,
     val advisoryDisclaimerPt: String,
     val advisoryDisclaimerEn: String,
+    val strategy: RouteStrategy = RouteStrategy.BALANCED,
 )
 
 /**
@@ -96,6 +104,12 @@ class IntelligentRoutePlanner {
         val badgesEn: List<String>,
         val warningsPt: List<String>,
         val warningsEn: List<String>,
+        val totalAscentMeters: Double?,
+        val unpavedFraction: Double,
+        val motorwayFraction: Double,
+        val tollFraction: Double,
+        val energyMetric: Double?,
+        val energyUnitLabel: String?,
     )
 
     fun evaluate(
@@ -105,10 +119,12 @@ class IntelligentRoutePlanner {
         driverAdvice: AdaptiveDrivingAdvice? = null,
         fallbackConsumptionL100: Double? = null,
         memoryNotes: List<RoadMemorySuggestion> = candidate.memoryNotes,
+        strategy: RouteStrategy = RouteStrategy.BALANCED,
+        cargoLoadKg: Double = 0.0,
     ): ScoredRoute = rank(
         candidates = listOf(if (memoryNotes != candidate.memoryNotes) candidate.copy(memoryNotes = memoryNotes) else candidate),
         profile = profile, vehicle = vehicle, driverAdvice = driverAdvice,
-        fallbackConsumptionL100 = fallbackConsumptionL100,
+        fallbackConsumptionL100 = fallbackConsumptionL100, strategy = strategy, cargoLoadKg = cargoLoadKg,
     ).ranked.firstOrNull() ?: error("Route candidate required")
 
     fun rank(
@@ -117,9 +133,11 @@ class IntelligentRoutePlanner {
         vehicle: VehicleConfig? = null,
         driverAdvice: AdaptiveDrivingAdvice? = null,
         fallbackConsumptionL100: Double? = null,
+        strategy: RouteStrategy = RouteStrategy.BALANCED,
+        cargoLoadKg: Double = 0.0,
     ): RouteRanking {
         require(candidates.isNotEmpty()) { "At least one route candidate is required" }
-        val raws = candidates.map { scoreRaw(it, profile, vehicle, driverAdvice, fallbackConsumptionL100) }
+        val raws = candidates.map { scoreRaw(it, profile, vehicle, driverAdvice, fallbackConsumptionL100, cargoLoadKg) }
         val bestDuration = raws.minOf { it.effectiveDurationSeconds }.coerceAtLeast(1.0)
         val fuelMetric = { r: RawScore -> r.fuelLiters ?: (r.consumptionL100 ?: (12.0)) * (r.candidate.analysis.distanceMeters / 1000.0) }
         val bestFuel = raws.minOf { fuelMetric(it) }.coerceAtLeast(1e-6)
@@ -145,8 +163,43 @@ class IntelligentRoutePlanner {
                 badgesPt = raw.badgesPt, badgesEn = raw.badgesEn, warningsPt = raw.warningsPt, warningsEn = raw.warningsEn,
                 summaryPt = summaryPt(raw.candidate, breakdown, raw.consumptionL100, raw.fuelSource),
                 summaryEn = summaryEn(raw.candidate, breakdown, raw.consumptionL100, raw.fuelSource),
+                totalAscentMeters = raw.totalAscentMeters, unpavedFraction = raw.unpavedFraction,
+                motorwayFraction = raw.motorwayFraction, tollFraction = raw.tollFraction,
+                energyMetric = raw.energyMetric, energyUnitLabel = raw.energyUnitLabel,
             )
         }.sortedWith(compareByDescending<ScoredRoute> { it.breakdown.overall }.thenBy { it.estimatedDurationSeconds })
+
+        if (strategy != RouteStrategy.BALANCED) {
+            val ordered = when (strategy) {
+                RouteStrategy.SHORTEST_DISTANCE -> scored.sortedWith(
+                    compareBy<ScoredRoute> { it.distanceMeters }.thenBy { it.estimatedDurationSeconds },
+                )
+                RouteStrategy.LOWEST_ELEVATION -> scored.sortedWith(
+                    compareBy<ScoredRoute> { it.totalAscentMeters ?: Double.MAX_VALUE }.thenBy { it.distanceMeters },
+                )
+                RouteStrategy.ROAD -> scored.sortedWith(
+                    compareBy<ScoredRoute> { it.unpavedFraction }.thenBy { it.breakdown.surfaceSafetyProxy() }.thenBy { it.estimatedDurationSeconds },
+                )
+                RouteStrategy.EASIEST -> scored.sortedWith(
+                    compareByDescending<ScoredRoute> { it.breakdown.comfort + it.breakdown.safety }.thenBy { it.estimatedDurationSeconds },
+                )
+                RouteStrategy.LOWEST_CONSUMPTION -> scored.sortedWith(
+                    compareBy<ScoredRoute> { it.energyMetric ?: it.estimatedFuelLiters ?: it.estimatedConsumptionL100 ?: Double.MAX_VALUE }
+                        .thenBy { it.estimatedDurationSeconds },
+                )
+                RouteStrategy.NO_TOLLS -> scored.sortedWith(
+                    compareBy<ScoredRoute> { it.tollFraction }.thenBy { if (it.route.avoidTolls) 0 else 1 }
+                        .thenByDescending { it.breakdown.overall }.thenBy { it.estimatedDurationSeconds },
+                )
+                RouteStrategy.NO_HIGHWAYS -> scored.sortedWith(
+                    compareBy<ScoredRoute> { it.motorwayFraction }.thenBy { if (it.route.avoidHighways) 0 else 1 }
+                        .thenByDescending { it.breakdown.overall }.thenBy { it.estimatedDurationSeconds },
+                )
+                RouteStrategy.BALANCED -> scored
+            }
+            val strategyScored = ordered.mapIndexed { index, route -> route.copy(rank = index + 1) }
+            return finishRanking(strategyScored, strategyScored.first(), profile, guardApplied = false, strategy = strategy)
+        }
 
         // Safety guard: do not accept a materially less safe route for a modest time benefit.
         var recommended = scored.first()
@@ -164,10 +217,12 @@ class IntelligentRoutePlanner {
                 .sortedWith(compareByDescending<ScoredRoute> { if (it.safetyGuardApplied) 1 else 0 }.thenByDescending { it.breakdown.overall }.thenBy { it.estimatedDurationSeconds })
             recommended = reordered.first()
             guardApplied = true
-            return finishRanking(reordered, recommended, profile, guardApplied)
+            return finishRanking(reordered, recommended, profile, guardApplied, strategy)
         }
-        return finishRanking(scored, recommended, profile, guardApplied)
+        return finishRanking(scored, recommended, profile, guardApplied, strategy)
     }
+
+    private fun com.roadcopilot.intelligence.RouteScoreBreakdown.surfaceSafetyProxy(): Double = 1.0 - safety
 
     private data class Weights(val safety: Double, val comfort: Double, val efficiency: Double, val time: Double, val data: Double, val environmental: Double)
 
@@ -184,6 +239,7 @@ class IntelligentRoutePlanner {
         vehicle: VehicleConfig?,
         advice: AdaptiveDrivingAdvice?,
         fallbackConsumption: Double?,
+        cargoLoadKg: Double = 0.0,
     ): RawScore {
         val analysis = candidate.analysis
         val totalMeters = analysis.distanceMeters.coerceAtLeast(1.0)
@@ -261,6 +317,12 @@ class IntelligentRoutePlanner {
             .sumOf { (it.endMeters - it.startMeters).coerceAtLeast(0.0) } / lengthMatched else 0.0
         val surfaceSafety = (unpavedFraction * 0.16 + poorSurfaceFraction * 0.12 + narrowFraction * 0.06).coerceAtMost(0.28)
         val surfaceComfort = (unpavedFraction * 0.22 + poorSurfaceFraction * 0.14 + narrowFraction * 0.05).coerceAtMost(0.32)
+        val motorwayFraction = if (lengthMatched > 0.0) segments.filter {
+            seg -> seg.roadClass?.lowercase(Locale.ROOT) in setOf("motorway", "trunk", "motorway_link", "trunk_link")
+        }.sumOf { (it.endMeters - it.startMeters).coerceAtLeast(0.0) } / lengthMatched else 0.0
+        val tollFraction = if (lengthMatched > 0.0) segments.filter { it.attributes?.toll == true }
+            .sumOf { (it.endMeters - it.startMeters).coerceAtLeast(0.0) } / lengthMatched else 0.0
+        val totalAscent = analysis.elevationProfile?.totalAscentMeters
 
         // ---- Environmental hazards
         val envPenalty = if (candidate.environmentalHazards.isEmpty()) 0.0 else {
@@ -315,6 +377,10 @@ class IntelligentRoutePlanner {
                 consumption = advice.fuelEstimateL100; fuelSource = "LEARNED_DRIVER"
             }
         }
+        val vehicleTypicalConsumption = vehicle?.typicalConsumptionL100?.takeIf { it > 0.0 }
+        if (consumption == null && vehicleTypicalConsumption != null) {
+            consumption = vehicleTypicalConsumption; fuelSource = "VEHICLE_PROFILE"
+        }
         if (consumption == null && fallbackConsumption != null && fallbackConsumption.isFinite() && fallbackConsumption > 0.0) {
             consumption = fallbackConsumption; fuelSource = "VEHICLE_AVERAGE"
         }
@@ -323,10 +389,32 @@ class IntelligentRoutePlanner {
             val correction = 1.0 + (climbPercent.coerceIn(0.0, 15.0) * 0.012) + (sharpCount * 0.008).coerceAtMost(0.08) - (if (unpavedFraction > 0.3) 0.0 else 0.0)
             consumption = (consumption * correction).coerceIn(1.0, 80.0)
         }
+        // Vehicle-property energy estimate (L for combustion; Wh for electric/bicycle/scooter).
+        val energyBase = if (fuelSource == "LEARNED_DRIVER_CONDITION" || fuelSource == "LEARNED_DRIVER" || fuelSource == "VEHICLE_PROFILE" || fuelSource == "VEHICLE_AVERAGE") consumption else fallbackConsumption
+        val energyEstimate = VehicleEnergyEstimator.estimate(
+            vehicle = vehicle, distanceMeters = analysis.distanceMeters, totalAscentMeters = totalAscent,
+            unpavedFraction = unpavedFraction, cargoLoadKg = cargoLoadKg, fallbackConsumptionL100 = energyBase,
+        )
+        if (vehicle != null && (vehicle.isElectric || vehicle.isCycleLike) && energyEstimate?.energyWh != null) {
+            consumption = null
+            fuelSource = "ENERGY_MODEL"
+        } else if (vehicle != null && energyEstimate?.consumptionL100 != null && vehicleTypicalConsumption != null && fuelSource == "VEHICLE_PROFILE") {
+            // Use the vehicle-property + terrain/cargo model when the vehicle profile provides consumption data.
+            consumption = energyEstimate.consumptionL100
+        }
         val fuelLiters = consumption?.let { it / 100.0 * totalKm }
         val price = vehicle?.fuelPricePerLiter?.takeIf { it > 0.0 }
         val fuelCost = fuelLiters?.let { l -> price?.let { l * it } }
-        val efficiencyIndex = consumption?.let { c -> (1.0 / (c / 8.0)).coerceIn(0.0, 1.0) } ?: (1.0 - (curveComfort * 0.3 + unpavedFraction * 0.2 + envPenalty * 0.2)).coerceIn(0.2, 1.0)
+        val energyMetric = when {
+            vehicle?.isElectric == true || vehicle?.isCycleLike == true -> energyEstimate?.energyWh
+                ?: energyEstimate?.metric
+            energyEstimate?.liters != null -> energyEstimate.liters
+            else -> fuelLiters
+        }
+        val energyUnit = if (vehicle?.isElectric == true || vehicle?.isCycleLike == true) energyEstimate?.unitLabel ?: "Wh" else "L"
+        val efficiencyIndex = consumption?.let { c -> (1.0 / (c / 8.0)).coerceIn(0.0, 1.0) }
+            ?: energyEstimate?.let { est -> (1.0 / (est.metric / 8.0 + 0.5)).coerceIn(0.0, 1.0) }
+            ?: (1.0 - (curveComfort * 0.3 + unpavedFraction * 0.2 + envPenalty * 0.2)).coerceIn(0.2, 1.0)
 
         // ---- Badges & warnings
         if (sharpCount == 0 && curveSafety < 0.02) { badgesPt.add("Poucas curvas exigentes"); badgesEn.add("Few demanding curves") }
@@ -344,7 +432,7 @@ class IntelligentRoutePlanner {
         if (dq.speedLimitCoverageFraction < 0.3) { warningsPt.add("Limites de velocidade maioritariamente desconhecidos."); warningsEn.add("Speed limits mostly unknown.") }
         if (candidate.weatherFreshness == WeatherFreshness.STALE) { warningsPt.add("Meteorologia em cache/desatualizada."); warningsEn.add("Cached/stale weather used.") }
         else if (candidate.weatherFreshness == WeatherFreshness.UNAVAILABLE) { warningsPt.add("Sem dados meteorológicos atuais."); warningsEn.add("No current weather data.") }
-        if (fuelSource == "NOT_AVAILABLE") { warningsPt.add("Consumo estimado indisponível (sem histórico suficiente)."); warningsEn.add("Fuel estimate unavailable (not enough history).") }
+        if (fuelSource == "NOT_AVAILABLE" && energyEstimate == null) { warningsPt.add("Consumo estimado indisponível (sem histórico suficiente)."); warningsEn.add("Fuel estimate unavailable (not enough history).") }
         for (note in candidate.memoryNotes) {
             val text = note.textEn.ifBlank { note.textPt }
             if (text.isNotBlank()) { warningsPt.add(text); warningsEn.add(text) }
@@ -356,17 +444,48 @@ class IntelligentRoutePlanner {
             fuelSource = fuelSource, dataConfidence = dataConfidence, environmentalFit = envFit, environmentalPenalty = envPenalty,
             curvePenalty = curveSafety, hazardPenalty = hazardSafety, surfacePenalty = surfaceSafety,
             badgesPt = badgesPt.distinct(), badgesEn = badgesEn.distinct(), warningsPt = warningsPt.distinct(), warningsEn = warningsEn.distinct(),
+            totalAscentMeters = totalAscent, unpavedFraction = unpavedFraction, motorwayFraction = motorwayFraction,
+            tollFraction = tollFraction, energyMetric = energyMetric, energyUnitLabel = energyUnit,
         )
     }
 
-    private fun finishRanking(scored: List<ScoredRoute>, recommended: ScoredRoute, profile: DrivingProfile, guardApplied: Boolean): RouteRanking {
-        val ranked = scored.mapIndexed { index, s -> s.copy(rank = index + 1) }
+    private fun finishRanking(
+        scored: List<ScoredRoute>,
+        recommended: ScoredRoute,
+        profile: DrivingProfile,
+        guardApplied: Boolean,
+        strategy: RouteStrategy = RouteStrategy.BALANCED,
+    ): RouteRanking {
+        val ranked = scored.mapIndexed { index, s -> s.copy(rank = index + 1, fuelEstimateSource = s.fuelEstimateSource) }
         val recommendedFinal = ranked.first()
         val second = ranked.getOrNull(1)
         val pt = StringBuilder()
         val en = StringBuilder()
+        if (strategy != RouteStrategy.BALANCED) {
+            pt.append("Tipo de rota selecionado: ${strategy.labelPt}. ")
+            en.append("Selected route type: ${strategy.labelEn}. ")
+        }
         pt.append("Rota recomendada: ${recommendedFinal.label} (${formatDistance(recommendedFinal.distanceMeters)}, ${formatDuration(recommendedFinal.estimatedDurationSeconds)}).")
         en.append("Recommended route: ${recommendedFinal.label} (${formatDistanceEn(recommendedFinal.distanceMeters)}, ${formatDurationEn(recommendedFinal.estimatedDurationSeconds)}).")
+        if (strategy != RouteStrategy.BALANCED) {
+            when (strategy) {
+                RouteStrategy.SHORTEST_DISTANCE -> { pt.append(" Menor distância total."); en.append(" Shortest total distance.") }
+                RouteStrategy.LOWEST_ELEVATION -> {
+                    val ascent = recommendedFinal.totalAscentMeters
+                    if (ascent != null) { pt.append(" Menor acumulado de elevação: ${ascent.roundToInt()} m."); en.append(" Lowest elevation gain: ${ascent.roundToInt()} m.") }
+                    else { pt.append(" Elevação indisponível; desempate por distância."); en.append(" Elevation unavailable; tie-break by distance.") }
+                }
+                RouteStrategy.ROAD -> { pt.append(" Preferência por estradas pavimentadas (${(recommendedFinal.unpavedFraction * 100).roundToInt()}% não pavimentado)."); en.append(" Preference for paved roads (${(recommendedFinal.unpavedFraction * 100).roundToInt()}% unpaved).") }
+                RouteStrategy.EASIEST -> { pt.append(" Menor dificuldade: prioridade a conforto e segurança."); en.append(" Easiest: comfort and safety prioritised.") }
+                RouteStrategy.LOWEST_CONSUMPTION -> {
+                    val em = recommendedFinal.energyMetric
+                    if (em != null) { pt.append(" Menor consumo/energia estimado: ${String.format(Locale.US, "%.2f", em)} ${recommendedFinal.energyUnitLabel ?: "L"}."); en.append(" Lowest estimated consumption/energy: ${String.format(Locale.US, "%.2f", em)} ${recommendedFinal.energyUnitLabel ?: "L"}.") }
+                }
+                RouteStrategy.NO_TOLLS -> { pt.append(" Preferência sem portagens (${(recommendedFinal.tollFraction * 100).roundToInt()}% em vias com portagem)."); en.append(" Toll-free preference (${(recommendedFinal.tollFraction * 100).roundToInt()}% toll roads).") }
+                RouteStrategy.NO_HIGHWAYS -> { pt.append(" Preferência sem autoestradas (${(recommendedFinal.motorwayFraction * 100).roundToInt()}% em autoestradas/vias rápidas)."); en.append(" No-highway preference (${(recommendedFinal.motorwayFraction * 100).roundToInt()}% motorway/trunk).") }
+                else -> {}
+            }
+        }
         if (guardApplied) {
             pt.append(" Foi dada prioridade à segurança em vez de um ganho de tempo reduzido noutra alternativa.")
             en.append(" Safety was prioritised over a small time gain on another alternative.")
@@ -398,6 +517,7 @@ class IntelligentRoutePlanner {
             ranked = ranked, recommendedRouteId = recommendedFinal.routeId, explanationPt = pt.toString(), explanationEn = en.toString(),
             advisoryDisclaimerPt = "As classificações e recomendações de rota são estimativas consultivas e não substituem os limites legais, sinalização ou o seu julgamento.",
             advisoryDisclaimerEn = "Route scores and recommendations are advisory estimates and do not replace legal limits, signage or your judgement.",
+            strategy = strategy,
         )
     }
 
@@ -410,8 +530,8 @@ class IntelligentRoutePlanner {
         return "Safety ${pct(b.safety)} · Comfort ${pct(b.comfort)} · Data ${pct(b.dataConfidence)}$fuel"
     }
     private fun pct(v: Double): String = "${(v.coerceIn(0.0, 1.0) * 100).roundToInt()}%"
-    private fun sourceLabelPt(s: String): String = when (s) { "LEARNED_DRIVER_CONDITION" -> "aprendido por condição"; "LEARNED_DRIVER" -> "aprendido"; "VEHICLE_AVERAGE" -> "média do veículo"; else -> "estimativa" }
-    private fun sourceLabelEn(s: String): String = when (s) { "LEARNED_DRIVER_CONDITION" -> "learned by condition"; "LEARNED_DRIVER" -> "learned"; "VEHICLE_AVERAGE" -> "vehicle average"; else -> "estimate" }
+    private fun sourceLabelPt(s: String): String = when (s) { "LEARNED_DRIVER_CONDITION" -> "aprendido por condição"; "LEARNED_DRIVER" -> "aprendido"; "VEHICLE_PROFILE" -> "ficha do veículo"; "VEHICLE_AVERAGE" -> "média do veículo"; "VEHICLE_MODEL" -> "modelo do veículo"; "ENERGY_MODEL" -> "modelo energético"; else -> "estimativa" }
+    private fun sourceLabelEn(s: String): String = when (s) { "LEARNED_DRIVER_CONDITION" -> "learned by condition"; "LEARNED_DRIVER" -> "learned"; "VEHICLE_PROFILE" -> "vehicle profile"; "VEHICLE_AVERAGE" -> "vehicle average"; "VEHICLE_MODEL" -> "vehicle model"; "ENERGY_MODEL" -> "energy model"; else -> "estimate" }
     private fun formatDistance(m: Double): String = if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.roundToInt()} m"
     private fun formatDistanceEn(m: Double): String = formatDistance(m)
     private fun formatDuration(s: Double): String {

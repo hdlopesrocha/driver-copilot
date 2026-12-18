@@ -3,7 +3,7 @@ package com.roadcopilot.gear
 import com.roadcopilot.curve.CurveCategory
 import com.roadcopilot.curve.CurveDirection
 
-enum class RecommendationType { SHIFT_UP, SHIFT_DOWN, MAINTAIN, NO_RECOMMENDATION, AUTOMATIC_ADVICE, EV_ADVICE }
+enum class RecommendationType { SHIFT_UP, SHIFT_DOWN, MAINTAIN, NO_RECOMMENDATION, AUTOMATIC_ADVICE, EV_ADVICE, GEAR_SUGGESTION, BICYCLE_GEAR }
 
 enum class GearSource { UNKNOWN, OBD_EXTENSION, DRIVER_SELECTED, SIMULATION }
 
@@ -48,6 +48,7 @@ data class VehicleOperatingState(
     val motorPowerKw: Double? = null,
     val motorSpeedRpm: Double? = null,
     val timestampMillis: Long = 0L,
+    val cargoLoadKg: Double? = null,
 )
 
 data class GearRecommendation(
@@ -69,6 +70,12 @@ data class GearRecommendation(
     val situation: DrivingSituation,
     val voiceTextPt: String? = null,
     val voiceTextEn: String? = null,
+    /** Bicycle recommendation details (front chainring/rear sprocket teeth, cadence and development). */
+    val suggestedChainringTooth: Int? = null,
+    val suggestedSprocketTooth: Int? = null,
+    val cadenceRpm: Double? = null,
+    val developmentMeters: Double? = null,
+    val modelBased: Boolean = false,
 )
 
 /** Result of one evaluation after hysteresis/persistence/cooldown filtering. */

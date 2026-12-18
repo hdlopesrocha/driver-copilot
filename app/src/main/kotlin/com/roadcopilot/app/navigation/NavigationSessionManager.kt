@@ -69,10 +69,14 @@ import com.roadcopilot.offline.OfflineRouter
 import com.roadcopilot.offlinemaps.GeometryJson
 import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.DrivingProfileEngine
+import com.roadcopilot.routing.GpxCodec
 import com.roadcopilot.routing.OsrmRoutingProvider
 import com.roadcopilot.routing.Route
 import com.roadcopilot.routing.RouteRequest
 import com.roadcopilot.routing.RouteResponse
+import com.roadcopilot.routing.RoutePlanOptions
+import com.roadcopilot.routing.RoutePlanPolicy
+import com.roadcopilot.routing.RouteStrategy
 import com.roadcopilot.routing.RoutingProfile
 import com.roadcopilot.routing.RoutingProvider
 import com.roadcopilot.routing.ValhallaRoutingProvider
@@ -127,6 +131,8 @@ data class NavigationUiState(
     val planning: Boolean = false,
     val analyzing: Boolean = false,
     val destinationName: String? = null,
+    val originName: String? = null,
+    val plannedSavedRouteId: String? = null,
     val destination: GeoPoint? = null,
     val plannedRoutes: List<Route> = emptyList(),
     val selectedRouteIndex: Int = 0,
@@ -243,12 +249,39 @@ class NavigationSessionManager @Inject constructor(
         else -> OsrmRoutingProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
     }
 
-    private fun routeRequest(origin: GeoPoint, destination: GeoPoint, settings: AppSettings, language: String): RouteRequest = RouteRequest(
-        origin = origin, destination = destination, profile = RoutingProfile.fromKey(settings.routingProfile),
-        avoidTolls = settings.avoidTolls, avoidHighways = settings.avoidHighways,
-        avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
-        rallyMode = settings.rallyMode, alternatives = true, language = language,
+    private fun routeOptions(settings: AppSettings, vehicle: VehicleConfig): RoutePlanOptions = RoutePlanPolicy.normalize(
+        RoutePlanOptions(
+            strategy = RouteStrategy.fromKey(settings.routeStrategy).let { raw ->
+                val requestedProfile = RoutingProfile.fromKey(settings.routingProfile)
+                if (raw in RoutePlanPolicy.supportedStrategies(requestedProfile, vehicle)) raw else RouteStrategy.BALANCED
+            },
+            profile = RoutingProfile.fromKey(settings.routingProfile),
+            avoidTolls = settings.avoidTolls,
+            avoidHighways = settings.avoidHighways,
+            avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
+            rallyMode = settings.rallyMode,
+            cargoLoadKg = settings.vehicleCargoKg,
+        ),
+        vehicle,
     )
+
+    private fun routeRequest(
+        origin: GeoPoint, destination: GeoPoint, settings: AppSettings, language: String, vehicle: VehicleConfig,
+    ): RouteRequest {
+        val options = routeOptions(settings, vehicle)
+        return RouteRequest(
+            origin = origin, destination = destination, profile = options.profile,
+            avoidTolls = options.avoidTolls, avoidHighways = options.avoidHighways,
+            avoidUnpaved = options.avoidUnpaved, rallyMode = options.rallyMode,
+            alternatives = true, language = language,
+        )
+    }
+
+    private fun requestStrategy(settings: AppSettings, vehicle: VehicleConfig): RouteStrategy {
+        val strategy = RouteStrategy.fromKey(settings.routeStrategy)
+        val supported = RoutePlanPolicy.supportedStrategies(RoutingProfile.fromKey(settings.routingProfile), vehicle)
+        return if (strategy in supported) strategy else RouteStrategy.BALANCED
+    }
 
     /** Builds a local routing graph from the active route's captured OSM corridor as an offline fallback. */
     private suspend fun routeViaActiveCorridor(request: RouteRequest, corridor: OsmCorridor): Result<RouteResponse> =
@@ -271,15 +304,34 @@ class NavigationSessionManager @Inject constructor(
      */
     private suspend fun calculateRoutes(
         origin: GeoPoint, destination: GeoPoint, settings: AppSettings, allowSnapshotCorridor: Boolean = false,
+        vehicleOverride: VehicleConfig? = null,
     ): Triple<RouteResponse, Boolean, String?> {
         val online = settings.onlineServicesEnabled && isNetworkAvailable()
         val language = container.activePolicy.language
-        val request = routeRequest(origin, destination, settings, language)
+        val vehicle = vehicleOverride ?: runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+        val request = routeRequest(origin, destination, settings, language, vehicle)
         val providerGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
         val corridorFallbackAvailable = allowSnapshotCorridor && activeCorridor != null
         val offlineGraphAvailable = providerGraphAvailable || corridorFallbackAvailable
-        val rallyNotice = if (settings.rallyMode) " Rally mode: caminhos de terra preferidos." else ""
-        val rallyOnlineNotice = if (settings.rallyMode) "Rally mode: o fornecedor online não garante preferência por caminhos de terra; descarregue mapas offline com trilhos." else null
+        val bicycleNotice = when {
+            request.profile != RoutingProfile.BICYCLE -> ""
+            vehicle.vehicleType.name == "E_BIKE" -> " Modo bicicleta elétrica: perfil de bicicleta, sem autoestradas."
+            vehicle.vehicleType.name == "E_SCOOTER" -> " Modo trotinete elétrica: perfil de bicicleta, sem autoestradas e sem caminhos não pavimentados."
+            else -> " Modo bicicleta: perfil de bicicleta, sem autoestradas."
+        }
+        val rallyNotice = if (request.rallyMode) " Rally mode: caminhos de terra preferidos." else ""
+        val rallyOnlineNotice = if (request.rallyMode) "Rally mode: o fornecedor online não garante preferência por caminhos de terra; descarregue mapas offline com trilhos." else null
+        val strategyNotice = when (requestStrategy(settings, vehicle)) {
+            RouteStrategy.SHORTEST_DISTANCE -> " Tipo de rota: mais curta."
+            RouteStrategy.LOWEST_ELEVATION -> " Tipo de rota: menor acumulado de elevação."
+            RouteStrategy.ROAD -> " Tipo de rota: estrada (preferir pavimentado)."
+            RouteStrategy.EASIEST -> " Tipo de rota: caminho mais fácil."
+            RouteStrategy.LOWEST_CONSUMPTION -> " Tipo de rota: menor consumo para o veículo ativo."
+            RouteStrategy.NO_TOLLS -> " Tipo de rota: sem portagens."
+            RouteStrategy.NO_HIGHWAYS -> " Tipo de rota: sem autoestradas."
+            RouteStrategy.BALANCED -> ""
+        }
+        val modeNotice = bicycleNotice + strategyNotice
         val recalc = allowSnapshotCorridor
         suspend fun routeOffline(): Result<RouteResponse> {
             val downloaded = container.offlineRoutingProvider.route(request)
@@ -302,7 +354,7 @@ class NavigationSessionManager @Inject constructor(
             val response = routeOffline().getOrElse { e ->
                 error("Sem ligação à Internet e não foi possível ${if (recalc) "recalcular" else "calcular"} a rota com os mapas offline: ${e.message}")
             }
-            return Triple(response, true, if (recalc) "Rota recalculada offline com os dados disponíveis.$rallyNotice" else "Rota calculada offline com os dados descarregados.$rallyNotice")
+            return Triple(response, true, (if (recalc) "Rota recalculada offline com os dados disponíveis." else "Rota calculada offline com os dados descarregados.") + modeNotice + rallyNotice)
         }
         val preferOffline = (settings.offlineFirst || settings.rallyMode) && offlineGraphAvailable
         if (preferOffline) {
@@ -310,23 +362,24 @@ class NavigationSessionManager @Inject constructor(
             if (offlineResult.isSuccess) {
                 return Triple(
                     offlineResult.getOrThrow(), true,
-                    if (recalc) "Rota recalculada localmente com os dados offline.$rallyNotice" else "Rota calculada localmente com os mapas offline.$rallyNotice",
+                    (if (recalc) "Rota recalculada localmente com os dados offline." else "Rota calculada localmente com os mapas offline.") + modeNotice + rallyNotice,
                 )
             }
         }
         val provider = onlineProvider(settings)
         val onlineResult = provider.route(request)
         if (onlineResult.isSuccess) {
-            if (provider.id == "osrm" && (settings.avoidTolls || settings.avoidHighways)) {
+            if (provider.id == "osrm" && (request.avoidTolls || request.avoidHighways)) {
                 // OSRM servers that ignored `exclude` report it on the route flags; warn honestly.
                 val primary = onlineResult.getOrThrow().primary
-                if ((settings.avoidTolls && !primary.avoidTolls) || (settings.avoidHighways && !primary.avoidHighways)) {
-                    notice = "O servidor de rotas não aplicou algumas preferências de exclusão (portagens/autoestradas)."
+                if ((request.avoidTolls && !primary.avoidTolls) || (request.avoidHighways && !primary.avoidHighways)) {
+                    notice = listOfNotNull(notice, "O servidor de rotas não aplicou algumas preferências de exclusão (portagens/autoestradas).").joinToString(" ")
                 }
             }
             if (rallyOnlineNotice != null) {
                 notice = listOfNotNull(notice, rallyOnlineNotice).joinToString(" ")
             }
+            notice = listOfNotNull(notice, modeNotice.trim().takeIf { it.isNotEmpty() }).joinToString(" ")
             return Triple(onlineResult.getOrThrow(), false, notice)
         }
         val onlineError = onlineResult.exceptionOrNull()
@@ -335,33 +388,50 @@ class NavigationSessionManager @Inject constructor(
             if (offlineResult.isSuccess) {
                 return Triple(
                     offlineResult.getOrThrow(), true,
-                    if (recalc) "O serviço online falhou; rota recalculada offline.$rallyNotice" else "O serviço online falhou; rota calculada offline.$rallyNotice",
+                    (if (recalc) "O serviço online falhou; rota recalculada offline." else "O serviço online falhou; rota calculada offline.") + modeNotice + rallyNotice,
                 )
             }
         }
         throw IllegalStateException("Não foi possível ${if (recalc) "recalcular" else "calcular"} a rota: ${onlineError?.message ?: "erro desconhecido"}")
     }
 
-    suspend fun planRoute(destination: GeoPoint, name: String) {
+    suspend fun planRoute(
+        destination: GeoPoint,
+        name: String,
+        originOverride: GeoPoint? = null,
+        originNameOverride: String? = null,
+    ) {
         if (_ui.value.active) return
-        val origin = currentOrigin() ?: run {
+        val origin = originOverride ?: currentOrigin() ?: run {
             _ui.update { it.copy(error = "Posição atual desconhecida. Ative a localização e aguarde um sinal GPS.", planning = false) }
             return
         }
-        _ui.update { it.copy(planning = true, error = null, notice = null, destination = destination, destinationName = name, plannedRoutes = emptyList(), route = null, analysis = null) }
+        val originName = originNameOverride?.takeIf { it.isNotBlank() } ?: if (originOverride == null) "Posição atual" else "Origem selecionada"
+        _ui.update {
+            it.copy(
+                planning = true, error = null, notice = null, destination = destination, destinationName = name,
+                originName = originName, plannedSavedRouteId = null, plannedRoutes = emptyList(), route = null, analysis = null,
+                routeRanking = null,
+            )
+        }
         var rallyModeActive = false
         runCatching {
             val settings = container.settingsRepository.current()
-            rallyModeActive = settings.rallyMode
-            calculateRoutes(origin, destination, settings)
-        }.onSuccess { (response, offlineUsed, notice) ->
+            val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+            val effectiveProfile = RoutePlanPolicy.effectiveProfile(vehicle, RoutingProfile.fromKey(settings.routingProfile))
+            rallyModeActive = settings.rallyMode && effectiveProfile != RoutingProfile.BICYCLE
+            val result = calculateRoutes(origin, destination, settings, vehicleOverride = vehicle)
+            Triple(result, settings, vehicle)
+        }.onSuccess { (triple, settings, vehicle) ->
+            val (response, offlineUsed, notice) = triple
             val routes = listOf(response.primary) + response.alternatives
-            val ranking = if (rallyModeActive) null else computeRouteRanking(routes)
+            val ranking = if (rallyModeActive) null else computeRouteRanking(routes, settings, vehicle)
             val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()?.takeIf { it in routes.indices } ?: 0
             _ui.update {
                 it.copy(
                     planning = false, plannedRoutes = routes, selectedRouteIndex = recommendedIndex, route = routes[recommendedIndex],
                     offlineRouteUsed = offlineUsed, offlineMode = !isNetworkAvailable(), notice = notice, error = null, routeRanking = ranking,
+                    originName = originName,
                 )
             }
         }.onFailure { e ->
@@ -369,21 +439,42 @@ class NavigationSessionManager @Inject constructor(
         }
     }
 
+    /** Replans the current planned route after changing route strategy or the selected vehicle. */
+    fun replanCurrentRoute() {
+        val ui = _ui.value
+        if (ui.active || ui.planning) return
+        val dest = ui.destination ?: return
+        val name = ui.destinationName ?: "Destino"
+        val origin = ui.route?.geometry?.firstOrNull() ?: ui.plannedRoutes.getOrNull(ui.selectedRouteIndex)?.geometry?.firstOrNull()
+        scope.launch { planRoute(dest, name, originOverride = origin, originNameOverride = ui.originName) }
+    }
+
     /** Scores route alternatives locally (geometry, curve/hazard analysis, weather, memory, learned fuel). */
-    private suspend fun computeRouteRanking(routes: List<Route>): RouteRanking? {
+    private suspend fun computeRouteRanking(routes: List<Route>, settings: AppSettings? = null, vehicleOverride: VehicleConfig? = null): RouteRanking? {
         if (routes.isEmpty()) return null
         return runCatching {
             val profile = container.profileEngine.active.value
-            val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+            val settingsNow = settings ?: container.settingsRepository.current()
+            val vehicle = vehicleOverride ?: runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+            val strategy = requestStrategy(settingsNow, vehicle)
             val now = container.time.nowMillis()
             val weather = container.intelligence.latestWeatherBundle
             val advice = container.intelligence.driverAdvice(container.activeVehicleId, profile.profileId, profile, vehicle)
             val fallback = container.averageConsumptionFlow.value
+            // For "least elevation gain", fetch elevation for the alternatives when online (respecting provider limits).
+            val elevationByIndex: Map<Int, List<ElevationSample?>?> = if (strategy == RouteStrategy.LOWEST_ELEVATION &&
+                settingsNow.elevationEnabled && settingsNow.onlineServicesEnabled && isNetworkAvailable()
+            ) {
+                routes.indices.associateWith { idx -> fetchElevationSamples(routes[idx], settingsNow) }
+            } else emptyMap()
             withContext(Dispatchers.Default) {
                 val candidates = routes.mapIndexed { index, route ->
                     val id = "plan-$index"
                     val analysis = container.cachedRouteAnalyzer.analyze(
-                        RouteAnalysisRequest(routeId = id, geometry = route.geometry, steps = route.steps, corridor = null, elevationSamples = null, nowMillis = now),
+                        RouteAnalysisRequest(
+                            routeId = id, geometry = route.geometry, steps = route.steps, corridor = null,
+                            elevationSamples = elevationByIndex[index], nowMillis = now,
+                        ),
                     )
                     val horizon = minOf(analysis.distanceMeters, 2_000.0)
                     val env = if (horizon > 1.0) container.intelligence.environmentalEngine.assess(analysis, 0.0, horizon, 60.0, weather, now, profile) else null
@@ -395,7 +486,10 @@ class NavigationSessionManager @Inject constructor(
                         memoryNotes = memory,
                     )
                 }
-                container.intelligence.routePlanner.rank(candidates, profile, vehicle, advice, fallback)
+                container.intelligence.routePlanner.rank(
+                    candidates, profile, vehicle, advice, fallback,
+                    strategy = strategy, cargoLoadKg = settingsNow.vehicleCargoKg,
+                )
             }
         }.getOrNull()
     }
@@ -436,6 +530,22 @@ class NavigationSessionManager @Inject constructor(
 
     // ------------------------------------------------------------------ analysis
 
+    private suspend fun fetchElevationSamples(route: Route, settings: AppSettings): List<ElevationSample?>? {
+        if (!settings.elevationEnabled || !settings.onlineServicesEnabled || !isNetworkAvailable()) return null
+        val total = route.distanceMeters.coerceAtLeast(Polyline.lengthMeters(route.geometry))
+        if (total < 20.0) return null
+        val count = (total / 25.0).toInt().coerceIn(3, 101)
+        val step = if (count > 1) total / (count - 1) else total
+        val points = (0 until count).map { Polyline.pointAt(route.geometry, (it * step).coerceIn(0.0, total)) }
+        val provider = OpenTopoDataElevationProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
+        val elevations = withTimeoutOrNull(15_000L) { runCatching { provider.elevations(points).getOrThrow() }.getOrNull() } ?: return null
+        if (elevations.none { it != null }) return null
+        return elevations.mapIndexed { i, elevation ->
+            val value: Double? = elevation
+            if (value == null) null else ElevationSample((i * step).coerceIn(0.0, total), value)
+        }
+    }
+
     private suspend fun analyzeRoute(route: Route, routeId: String, fallbackCorridor: OsmCorridor? = null): Pair<RouteAnalysis, RouteAnalysisRequest> {
         val settings = container.settingsRepository.current()
         val total = route.distanceMeters.coerceAtLeast(Polyline.lengthMeters(route.geometry))
@@ -450,17 +560,7 @@ class NavigationSessionManager @Inject constructor(
         }
         if (corridor == null && fallbackCorridor != null) corridor = fallbackCorridor
         // 2) Elevation: at most 101 samples to respect public provider limits (100 locations/request, 1 req/s).
-        var elevationSamples: List<ElevationSample?>? = null
-        if (settings.elevationEnabled && settings.onlineServicesEnabled && isNetworkAvailable()) {
-            val count = (total / 25.0).toInt().coerceIn(3, 101)
-            val step = if (count > 1) total / (count - 1) else total
-            val points = (0 until count).map { Polyline.pointAt(route.geometry, (it * step).coerceIn(0.0, total)) }
-            val provider = OpenTopoDataElevationProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
-            val elevations = withTimeoutOrNull(20_000L) { runCatching { provider.elevations(points).getOrThrow() }.getOrNull() }
-            if (elevations != null && elevations.any { it != null }) {
-                elevationSamples = elevations.mapIndexed { i, e -> e?.let { ElevationSample((i * step).coerceIn(0.0, total), it) } }
-            }
-        }
+        val elevationSamples: List<ElevationSample?>? = fetchElevationSamples(route, settings)
         val request = RouteAnalysisRequest(
             routeId = routeId, geometry = route.geometry, steps = route.steps, corridor = corridor,
             elevationSamples = elevationSamples, corridorRadiusMeters = 35, curveProvenance = CurveProvenance.OSM_ROUTE_GEOMETRY,
@@ -470,29 +570,130 @@ class NavigationSessionManager @Inject constructor(
         return analysis to request
     }
 
+    private fun stepsJson(route: Route): String = buildString {
+        append("[")
+        route.steps.forEachIndexed { i, s ->
+            if (i > 0) append(",")
+            append("{\"index\":${s.index},\"instruction\":${jsonString(s.instruction)},\"roadName\":${s.roadName?.let(::jsonString) ?: "null"},")
+            append("\"distanceMeters\":${s.distanceMeters},\"durationSeconds\":${s.durationSeconds},\"type\":\"${s.maneuverType.name}\",\"modifier\":\"${s.modifier.name}\",")
+            append("\"start\":${s.startOffsetMeters},\"end\":${s.endOffsetMeters}}")
+        }
+        append("]")
+    }
+
+    /** Loads a saved route/snapshot into the planning state (Rota completa) without starting navigation. */
+    suspend fun loadSavedRouteForPlanning(entity: RouteEntity) {
+        if (_ui.value.active) return
+        val loaded = runCatching { container.snapshotStore.load(entity) }.getOrNull()
+        if (loaded == null) {
+            _ui.update { it.copy(error = "O instantâneo offline desta rota não está disponível.") }
+            return
+        }
+        val route = loaded.route
+        val dest = GeoPoint(entity.destLat, entity.destLon)
+        _ui.update {
+            it.copy(
+                planning = false, analyzing = false, error = null,
+                destination = dest, destinationName = entity.destinationName ?: entity.name ?: "Destino",
+                originName = entity.originName, plannedSavedRouteId = entity.id,
+                plannedRoutes = listOf(route), selectedRouteIndex = 0, route = route,
+                offlineRouteUsed = true, offlineMode = !isNetworkAvailable(), routeRanking = null,
+                notice = "Rota carregada do gestor de rotas. Toque em Iniciar navegação para navegar.",
+            )
+        }
+    }
+
+    /** Saves the current planned/active route into the route manager (with an offline snapshot). */
+    suspend fun saveCurrentRoute(name: String?): Result<RouteEntity> = runCatching {
+        val ui = _ui.value
+        val route = (if (ui.active) activeRoute else null) ?: ui.route ?: ui.plannedRoutes.getOrNull(ui.selectedRouteIndex)
+            ?: error("Não existe uma rota planeada ou ativa para guardar.")
+        val now = container.time.nowMillis()
+        val requestedName = name?.trim()?.takeIf { it.isNotBlank() }
+        if (ui.active && ui.currentRouteId != null) {
+            val existing = db.routeDao().getRoute(ui.currentRouteId)
+            if (existing != null) {
+                if (requestedName != null && requestedName != existing.name) {
+                    val updated = existing.copy(name = requestedName)
+                    db.routeDao().upsertRoute(updated)
+                    return@runCatching updated
+                }
+                return@runCatching existing
+            }
+        }
+        val id = "route-" + now
+        val request = RouteAnalysisRequest(routeId = id, geometry = route.geometry, steps = route.steps, nowMillis = now)
+        val snapshotPath = runCatching { container.snapshotStore.save(id, request, now, rallyMode = route.rallyMode) }.getOrNull()
+        val dest = destinationPoint ?: ui.destination ?: route.geometry.last()
+        val destName = ui.destinationName ?: requestedName ?: "Rota guardada"
+        val entity = RouteEntity(
+            id = id, name = requestedName ?: destName, originName = ui.originName ?: "Posição atual", destinationName = destName,
+            originLat = route.geometry.first().latitude, originLon = route.geometry.first().longitude,
+            destLat = dest.latitude, destLon = dest.longitude,
+            distanceMeters = route.distanceMeters, durationSeconds = route.durationSeconds, profile = route.profile.name,
+            providerId = route.providerId, geometryJson = GeometryJson.encode(route.geometry), stepsJson = stepsJson(route),
+            avoidTolls = route.avoidTolls, avoidHighways = route.avoidHighways, avoidUnpaved = route.avoidUnpaved,
+            isOfflineCapable = snapshotPath != null, snapshotPath = snapshotPath, createdAt = now,
+        )
+        db.routeDao().upsertRoute(entity)
+        _ui.update { it.copy(notice = "Rota guardada no gestor de rotas: ${entity.name ?: destName}.") }
+        entity
+    }
+
+    /** Imports a GPX track/route as a navigable saved route (with snapshot and optional elevation). */
+    suspend fun importGpxRoute(xml: String, fallbackName: String?): Result<RouteEntity> = runCatching {
+        val track = GpxCodec.parse(xml)
+        val name = track.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackName?.trim()?.substringBeforeLast('.')?.takeIf { it.isNotEmpty() } ?: "Rota GPX"
+        val settings = container.settingsRepository.current()
+        val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
+        val profile = RoutePlanPolicy.effectiveProfile(vehicle, RoutingProfile.fromKey(settings.routingProfile))
+        val speed = RoutePlanPolicy.averageSpeedKmh(profile, vehicle)
+        val language = container.activePolicy.language
+        val route = GpxCodec.toRoute(track, profile, speed, language)
+        val elevation = GpxCodec.elevationSamples(track)?.map { ElevationSample(it.first, it.second) }
+        val now = container.time.nowMillis()
+        val id = "gpx-" + now
+        val request = RouteAnalysisRequest(
+            routeId = id, geometry = route.geometry, steps = route.steps,
+            elevationSamples = elevation, nowMillis = now,
+        )
+        val snapshotPath = container.snapshotStore.save(id, request, now, rallyMode = false)
+        val entity = RouteEntity(
+            id = id, name = name, originName = "GPX", destinationName = name,
+            originLat = route.geometry.first().latitude, originLon = route.geometry.first().longitude,
+            destLat = route.geometry.last().latitude, destLon = route.geometry.last().longitude,
+            distanceMeters = route.distanceMeters, durationSeconds = route.durationSeconds, profile = profile.name,
+            providerId = "gpx", geometryJson = GeometryJson.encode(route.geometry), stepsJson = stepsJson(route),
+            avoidTolls = false, avoidHighways = profile == RoutingProfile.BICYCLE, avoidUnpaved = false,
+            isOfflineCapable = true, snapshotPath = snapshotPath, createdAt = now,
+        )
+        db.routeDao().upsertRoute(entity)
+        entity
+    }
+
+    /** Exports a saved/active route as GPX XML (including elevation when captured in the snapshot). */
+    suspend fun exportSavedRouteGpx(entity: RouteEntity): Result<String> = runCatching {
+        val loaded = container.snapshotStore.load(entity)
+        val route = loaded?.route ?: error("O instantâneo offline desta rota não está disponível para exportação.")
+        val elevation = loaded.request.elevationSamples?.filterNotNull()?.map { it.distanceMeters to it.elevationMeters }.orEmpty()
+        GpxCodec.encode(entity.name ?: entity.destinationName ?: "Rota Road Copilot", route.geometry, elevation)
+    }
+
     private suspend fun persistRouteAndAnalysis(route: Route, routeId: String, destinationName: String, request: RouteAnalysisRequest?, analysis: RouteAnalysis) {
         runCatching {
             val now = container.time.nowMillis()
             var snapshotPath: String? = null
             if (request != null) snapshotPath = runCatching { container.snapshotStore.save(routeId, request, now, rallyMode = route.rallyMode) }.getOrNull()
             val geometryJson = GeometryJson.encode(route.geometry)
-            val stepsJson = buildString {
-                append("[")
-                route.steps.forEachIndexed { i, s ->
-                    if (i > 0) append(",")
-                    append("{\"index\":${s.index},\"instruction\":${jsonString(s.instruction)},\"roadName\":${s.roadName?.let(::jsonString) ?: "null"},")
-                    append("\"distanceMeters\":${s.distanceMeters},\"durationSeconds\":${s.durationSeconds},\"type\":\"${s.maneuverType.name}\",\"modifier\":\"${s.modifier.name}\",")
-                    append("\"start\":${s.startOffsetMeters},\"end\":${s.endOffsetMeters}}")
-                }
-                append("]")
-            }
+            val stepsJson = stepsJson(route)
             val dest = destinationPoint ?: route.geometry.last()
             val originPoint = route.geometry.first()
             val dao = db.routeDao()
             val existing = dao.getRoute(routeId)
             dao.upsertRoute(
                 RouteEntity(
-                    id = routeId, name = destinationName, originName = existing?.originName ?: "Posição atual", destinationName = destinationName,
+                    id = routeId, name = destinationName, originName = existing?.originName ?: _ui.value.originName ?: "Posição atual", destinationName = destinationName,
                     originLat = originPoint.latitude, originLon = originPoint.longitude, destLat = dest.latitude, destLon = dest.longitude,
                     distanceMeters = route.distanceMeters, durationSeconds = route.durationSeconds, profile = route.profile.name,
                     providerId = route.providerId, geometryJson = geometryJson, stepsJson = stepsJson, avoidTolls = route.avoidTolls,
@@ -633,7 +834,7 @@ class NavigationSessionManager @Inject constructor(
                     tripId = tripId, simulation = useSimulation, offlineRouteUsed = offlineRouteUsed, offlineMode = !isNetworkAvailable(),
                     destination = destination, destinationName = destinationName, notice = initialNotice, error = null,
                     currentRouteId = routeId, profileName = profile.name, profileType = profile.profileType.name,
-                    snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null,
+                    snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null, plannedSavedRouteId = null,
                 )
             }
             NavigationService.start(
@@ -827,6 +1028,7 @@ class NavigationSessionManager @Inject constructor(
             motorPowerKw = sampleValue(samples, ParameterId.MOTOR_POWER),
             motorSpeedRpm = sampleValue(samples, ParameterId.MOTOR_SPEED),
             timestampMillis = now,
+            cargoLoadKg = container.currentSettings.vehicleCargoKg,
         )
         val gradient = analysis?.elevationProfile?.gradientAt(progress.progressMeters)
         val nextCurve = analysis?.curves?.firstOrNull { it.entryOffsetMeters >= progress.progressMeters - 2.0 && it.entryOffsetMeters - progress.progressMeters <= 400.0 }?.let { rc ->

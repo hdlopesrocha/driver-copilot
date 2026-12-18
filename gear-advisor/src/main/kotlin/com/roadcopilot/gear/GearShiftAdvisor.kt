@@ -5,6 +5,7 @@ import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.ProfileType
 import com.roadcopilot.vehicle.TransmissionType
 import com.roadcopilot.vehicle.VehicleConfig
+import com.roadcopilot.vehicle.VehicleType
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -64,6 +65,11 @@ class GearShiftAdvisor(
         val voiceEn: String?,
         val situation: DrivingSituation,
         val curveId: String? = null,
+        val chainringTooth: Int? = null,
+        val sprocketTooth: Int? = null,
+        val cadenceRpm: Double? = null,
+        val developmentMeters: Double? = null,
+        val modelBased: Boolean = false,
     )
 
     private var candidateKey: String? = null
@@ -183,6 +189,11 @@ class GearShiftAdvisor(
                         situation = raw.situation,
                         voiceTextPt = raw.voicePt,
                         voiceTextEn = raw.voiceEn,
+                        suggestedChainringTooth = raw.chainringTooth,
+                        suggestedSprocketTooth = raw.sprocketTooth,
+                        cadenceRpm = raw.cadenceRpm,
+                        developmentMeters = raw.developmentMeters,
+                        modelBased = raw.modelBased,
                     )
                     active = rec
                     activeRecommendation = rec
@@ -236,29 +247,96 @@ class GearShiftAdvisor(
         val settings = profile.configuration.gearShift
         if (!settings.advisorEnabled) return null
         val speed = state.speedKmh
-        val rpm = state.rpm
-        // Unavailable or stale inputs: no recommendation rather than guessing.
-        if (speed == null || rpm == null || !state.telemetryFresh || !state.speedSourceValid || !state.rpmFromObd) {
+        if (speed == null || !state.speedSourceValid) {
             return RawDecision(
                 RecommendationType.NO_RECOMMENDATION, null, null, 0.0, "telemetry_unavailable",
-                "Dados de motor ou velocidade indisponíveis.", "Engine or speed data unavailable.", null, null, DrivingSituation.CRUISING,
+                "Dados de velocidade indisponíveis.", "Speed data unavailable.", null, null, DrivingSituation.CRUISING,
             )
         }
-        if (!speed.isFinite() || !rpm.isFinite() || speed < 0.0 || speed > 350.0) {
+        if (!speed.isFinite() || speed < 0.0 || speed > 350.0) {
             return RawDecision(
                 RecommendationType.NO_RECOMMENDATION, null, null, 0.0, "invalid_speed",
                 "Leitura de velocidade inválida.", "Invalid speed reading.", null, null, DrivingSituation.CRUISING,
             )
         }
+        if (speed < 3.0) {
+            return RawDecision(
+                RecommendationType.NO_RECOMMENDATION, null, null, 0.9, "stationary",
+                "Veículo parado.", "Vehicle stationary.", null, null, DrivingSituation.STATIONARY,
+            )
+        }
+        // Bicycle / e-bike: cadence and ratio-based recommendation from chainring/cassette teeth.
+        if (vehicle.isBicycleLike) {
+            val cargo = state.cargoLoadKg ?: 0.0
+            val advice = VehicleShiftModel.bicycleAdvice(speed, road.gradientPercent, cargo, vehicle)
+            return if (advice != null) {
+                RawDecision(
+                    RecommendationType.BICYCLE_GEAR, advice.sprocketIndex + 1, advice.cadenceRpm, advice.confidence,
+                    advice.reasonKey, advice.reasonPt, advice.reasonEn, advice.voicePt, advice.voiceEn, advice.situation,
+                    chainringTooth = advice.chainringTooth, sprocketTooth = advice.sprocketTooth,
+                    cadenceRpm = advice.cadenceRpm, developmentMeters = advice.developmentMeters, modelBased = true,
+                )
+            } else {
+                RawDecision(
+                    RecommendationType.NO_RECOMMENDATION, null, null, 0.25, "bicycle_ratios_missing",
+                    "Configure os dentes do prato e do carreto da bicicleta para receber recomendações de mudança.",
+                    "Configure the bicycle chainring and cassette teeth to receive shift recommendations.",
+                    null, null, DrivingSituation.CRUISING,
+                )
+            }
+        }
+        // Electric scooter: no conventional gears, battery/efficiency advice only.
+        if (vehicle.vehicleType == VehicleType.E_SCOOTER) {
+            val plan = planFor(vehicle, profile)
+            val ev = evAdvice(state, road, profile, plan, engineOff = false)
+            if (ev.type == RecommendationType.EV_ADVICE && ev.reasonKey != "ev_efficient") return ev
+            val situation = when {
+                (road.gradientPercent ?: 0.0) <= -3.0 -> DrivingSituation.DOWNHILL
+                (road.gradientPercent ?: 0.0) >= 3.0 -> DrivingSituation.UPHILL
+                else -> DrivingSituation.CRUISING
+            }
+            return RawDecision(
+                RecommendationType.MAINTAIN, null, null, 0.6, "scooter_no_gears",
+                "Trotinete elétrica — sem mudanças. Acelere suavemente e antecipe a travagem regenerativa.",
+                "Electric scooter — no gears. Accelerate smoothly and anticipate regenerative braking.",
+                null, null, situation,
+            )
+        }
         val plan = planFor(vehicle, profile)
+        // Electric vehicles (cars/vans): energy advice without conventional gears, even without OBD RPM.
+        if (vehicle.isElectric) return evAdvice(state, road, profile, plan, engineOff = false)
+        val rpm = state.rpm?.takeIf { it.isFinite() && state.rpmFromObd && state.telemetryFresh }
+        if (rpm == null) {
+            // No OBD RPM: use the vehicle-property model (speed, grade, cargo load, ratios/weight/torque).
+            val cargo = (state.cargoLoadKg ?: 0.0).coerceAtLeast(0.0)
+            val observedGear = state.currentGear?.takeIf { it in 1..12 && state.gearSource != GearSource.UNKNOWN }
+            val model = VehicleShiftModel.carAdvice(speed, road.gradientPercent, cargo, vehicle, profile, observedGear, plan)
+            return if (model != null) {
+                val type = when (model.kind) {
+                    ModelAdviceKind.SHIFT_UP -> RecommendationType.SHIFT_UP
+                    ModelAdviceKind.SHIFT_DOWN -> RecommendationType.SHIFT_DOWN
+                    ModelAdviceKind.MAINTAIN -> RecommendationType.MAINTAIN
+                    ModelAdviceKind.GEAR_SUGGESTION -> RecommendationType.GEAR_SUGGESTION
+                    ModelAdviceKind.AUTOMATIC_ADVICE -> RecommendationType.AUTOMATIC_ADVICE
+                }
+                RawDecision(
+                    type, model.suggestedGear, model.predictedRpm, model.confidence, model.reasonKey,
+                    model.reasonPt, model.reasonEn, model.voicePt, model.voiceEn, model.situation, modelBased = true,
+                )
+            } else {
+                RawDecision(
+                    RecommendationType.NO_RECOMMENDATION, null, null, 0.2, "model_insufficient",
+                    "Dados insuficientes para estimar uma mudança adequada.", "Insufficient data to estimate a suitable gear.",
+                    null, null, DrivingSituation.CRUISING,
+                )
+            }
+        }
         if (rpm < 0.0 || rpm > plan.safeMaxRpm * 1.30) {
             return RawDecision(
                 RecommendationType.NO_RECOMMENDATION, null, null, 0.0, "invalid_rpm",
                 "Leitura de rotação inválida.", "Invalid RPM reading.", null, null, DrivingSituation.CRUISING,
             )
         }
-        // Electric and pure-electric hybrid operation: no shift suggestions.
-        if (vehicle.isElectric) return evAdvice(state, road, profile, plan, engineOff = false)
         if (vehicle.transmissionType == TransmissionType.HYBRID && (rpm < 100.0 || state.motorPowerKw != null && state.engineLoadPercent == null)) {
             return evAdvice(state, road, profile, plan, engineOff = true)
         }
@@ -266,13 +344,6 @@ class GearShiftAdvisor(
         val load = state.engineLoadPercent
         val accel = state.longitudinalAccelerationMps2
         val gradient = road.gradientPercent
-
-        if (speed < 3.0) {
-            return RawDecision(
-                RecommendationType.NO_RECOMMENDATION, null, null, 0.9, "stationary",
-                "Veículo parado.", "Vehicle stationary.", null, null, DrivingSituation.STATIONARY,
-            )
-        }
 
         val curve = road.upcomingCurve
         val prepareDistance = (speed * 7.0 * profile.configuration.curveAnnouncement.leadTimeFactor).coerceIn(140.0, 380.0)
@@ -294,8 +365,11 @@ class GearShiftAdvisor(
             return automaticAdvice(state, plan, profile, situation, uphill, downhill, rpm, load, throttle)
         }
         // Manual, dual-clutch (sequential with reliable gear) and hybrid with running engine.
-        val gear = state.currentGear
-        if (gear == null || state.gearSource == GearSource.UNKNOWN) {
+        // When the gear is not reported, OBD RPM + speed + known ratios can infer it as a complement.
+        val observedGear = state.currentGear?.takeIf { state.gearSource != GearSource.UNKNOWN }
+        val inferredGear = if (observedGear == null) VehicleShiftModel.inferGearFromObd(speed, rpm, vehicle) else null
+        val gear = observedGear ?: inferredGear
+        if (gear == null) {
             return RawDecision(
                 RecommendationType.NO_RECOMMENDATION, null, null, 0.2, "gear_unknown",
                 "Mudança atual desconhecida — indique a mudança atual para receber sugestões.",

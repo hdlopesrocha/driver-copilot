@@ -110,6 +110,25 @@ enum class TransmissionType(val labelPt: String, val labelEn: String) {
     CVT("CVT", "CVT"), HYBRID("Híbrida", "Hybrid"), ELECTRIC("Elétrica (veículo elétrico)", "Electric (EV)"),
 }
 
+enum class VehicleType(val labelPt: String, val labelEn: String) {
+    CAR("Automóvel", "Car"),
+    VAN("Furgão", "Van"),
+    MOTORCYCLE("Motociclo", "Motorcycle"),
+    BICYCLE("Bicicleta", "Bicycle"),
+    E_BIKE("Bicicleta elétrica", "E-bike"),
+    E_SCOOTER("Trotinete elétrica", "E-scooter");
+
+    val isCycleLike: Boolean get() = this == BICYCLE || this == E_BIKE || this == E_SCOOTER
+    val isBicycleLike: Boolean get() = this == BICYCLE || this == E_BIKE
+    val isMotorized: Boolean get() = this != BICYCLE
+}
+
+enum class BikeType(val labelPt: String, val labelEn: String) {
+    ROAD("Estrada", "Road"),
+    MOUNTAIN("Montanha", "Mountain"),
+    HYBRID("Híbrida / cidade", "Hybrid / city"),
+}
+
 data class TorquePoint(val rpm: Double, val torqueNm: Double)
 
 /** Vehicle-specific characteristics. Unknown data stays null/empty and lowers advisor confidence. */
@@ -138,10 +157,30 @@ data class VehicleConfig(
     val tankCapacityLiters: Double? = null,
     val fuelPricePerLiter: Double? = null,
     val userValidated: Boolean = false,
+    // Vehicle category and physical properties used by bicycle mode, route options and gear advice.
+    val vehicleType: VehicleType = VehicleType.CAR,
+    val bikeType: BikeType? = null,
+    /** Front chainring teeth (pedaleira), e.g. [50, 34]. */
+    val chainringsTeeth: List<Int> = emptyList(),
+    /** Rear cassette sprocket teeth, e.g. [11, 13, 15, ...]. */
+    val cassetteTeeth: List<Int> = emptyList(),
+    /** Curb/vehicle mass (kg), excluding cargo. */
+    val curbWeightKg: Double? = null,
+    /** Maximum permitted cargo/payload (kg), when known. */
+    val maxLoadKg: Double? = null,
+    /** Typical/indicative consumption for ICE route estimates (L/100 km). */
+    val typicalConsumptionL100: Double? = null,
+    /** Battery capacity for electric bikes/scooters/EVs (Wh). */
+    val batteryCapacityWh: Double? = null,
+    /** Typical energy consumption for electric bikes/scooters (Wh/km). */
+    val typicalWhPerKm: Double? = null,
 ) {
     val isElectric: Boolean
         get() = engineType == EngineType.ELECTRIC || fuelType == FuelType.ELECTRIC || transmissionType == TransmissionType.ELECTRIC
     val isManual: Boolean get() = transmissionType == TransmissionType.MANUAL
+    val isCycleLike: Boolean get() = vehicleType.isCycleLike
+    val isBicycleLike: Boolean get() = vehicleType.isBicycleLike
+    val usesBicycleTransmission: Boolean get() = vehicleType.isBicycleLike && chainringsTeeth.isNotEmpty() && cassetteTeeth.isNotEmpty()
     val isHybrid: Boolean
         get() = engineType == EngineType.HYBRID_PETROL || engineType == EngineType.HYBRID_DIESEL ||
             engineType == EngineType.PLUG_IN_HYBRID || transmissionType == TransmissionType.HYBRID
@@ -218,9 +257,33 @@ data class VehicleConfig(
         else -> gear.toString()
     }
 
+    /** Bicycle development (metres travelled per crank revolution) for a chainring/rear sprocket tooth pair. */
+    fun bicycleDevelopmentMeters(chainringTeeth: Int, sprocketTeeth: Int): Double? {
+        if (chainringTeeth <= 0 || sprocketTeeth <= 0) return null
+        val radius = wheelRadiusMeters.coerceIn(0.15, 0.6)
+        return 2.0 * Math.PI * radius * (chainringTeeth.toDouble() / sprocketTeeth.toDouble())
+    }
+
+    /** Estimated pedalling cadence (rpm) at [speedKmh] for a chainring/rear sprocket combination. */
+    fun bicycleCadenceRpm(speedKmh: Double, chainringTeeth: Int, sprocketTeeth: Int): Double? {
+        val dev = bicycleDevelopmentMeters(chainringTeeth, sprocketTeeth) ?: return null
+        if (dev <= 1e-6) return null
+        return (speedKmh / 3.6) / dev * 60.0
+    }
+
     /** Consistency issues; empty list means the configuration is usable. */
     fun validate(): List<String> {
         val issues = ArrayList<String>()
+        if (vehicleType.isCycleLike) {
+            if (chainringsTeeth.any { it !in 20..60 }) issues.add("chainrings_invalid")
+            if (cassetteTeeth.any { it !in 9..60 }) issues.add("cassette_invalid")
+            if (curbWeightKg != null && curbWeightKg !in 1.0..400.0) issues.add("curbWeight_invalid")
+            if (maxLoadKg != null && maxLoadKg <= 0.0) issues.add("maxLoad_invalid")
+            if (typicalConsumptionL100 != null && typicalConsumptionL100 <= 0.0) issues.add("consumption_invalid")
+            if (batteryCapacityWh != null && batteryCapacityWh <= 0.0) issues.add("battery_invalid")
+            if (typicalWhPerKm != null && typicalWhPerKm <= 0.0) issues.add("energy_invalid")
+            return issues
+        }
         if (maxRpm !in 2_500.0..12_000.0) issues.add("maxRpm_out_of_range")
         if (idleRpm < 400.0 || idleRpm >= maxRpm) issues.add("idleRpm_invalid")
         if (gearCount != null && gearCount !in 1..12) issues.add("gearCount_invalid")

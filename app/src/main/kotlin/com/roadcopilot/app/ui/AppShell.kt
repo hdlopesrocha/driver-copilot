@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Settings
@@ -61,7 +62,9 @@ import kotlinx.coroutines.launch
 
 enum class AppSection(val label: String, val icon: ImageVector) {
     MAP("Mapa", Icons.Outlined.Map),
-    ROUTE_OVERVIEW("Rota completa", Icons.Outlined.Route),
+    ROUTE_OVERVIEW("Rota completa", Icons.Outlined.Navigation),
+    ROUTES("Rotas e GPX", Icons.Outlined.Route),
+    GARAGE("Garagem", Icons.Outlined.DirectionsCar),
     DASHBOARD("Painel de condução", Icons.Outlined.Speed),
     COPILOT("Road Copilot", Icons.Outlined.RecordVoiceOver),
     INTELLIGENCE("Inteligência", Icons.Outlined.AutoAwesome),
@@ -188,6 +191,12 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                         onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
                     )
                     AppSection.ROUTE_OVERVIEW -> RouteOverviewScreen(vm, modifier, onOpenMap = { section = AppSection.MAP })
+                    AppSection.ROUTES -> RoutesScreen(
+                        vm = vm, modifier = modifier,
+                        onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
+                        onOpenMap = { section = AppSection.MAP },
+                    )
+                    AppSection.GARAGE -> GarageScreen(vm, modifier)
                     AppSection.DASHBOARD -> DashboardScreen(vm, modifier) { section = it }
                     AppSection.COPILOT -> CopilotScreen(vm, modifier)
                     AppSection.INTELLIGENCE -> IntelligenceScreen(vm, modifier)

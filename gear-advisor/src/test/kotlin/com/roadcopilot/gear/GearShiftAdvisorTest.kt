@@ -335,16 +335,22 @@ class GearShiftAdvisorTest {
     @Test
     fun missingOrInvalidTelemetryProducesNoShiftAdvice() {
         val valid = operating(speedKmh = 100.0, gear = 3)
-        assertEquals("telemetry_unavailable", once(valid.copy(rpm = null)).recommendation!!.reasonKey)
-        assertEquals("telemetry_unavailable", once(valid.copy(telemetryFresh = false)).recommendation!!.reasonKey)
-        assertEquals("telemetry_unavailable", once(valid.copy(rpmFromObd = false)).recommendation!!.reasonKey)
+        // Without OBD RPM the vehicle-property model now provides an advisory recommendation.
+        for (state in listOf(valid.copy(rpm = null), valid.copy(telemetryFresh = false), valid.copy(rpmFromObd = false))) {
+            val modelRec = once(state).recommendation!!
+            assertTrue(modelRec.reasonKey.startsWith("model_"))
+            assertTrue(modelRec.modelBased)
+        }
         assertEquals("telemetry_unavailable", once(valid.copy(speedSourceValid = false)).recommendation!!.reasonKey)
         assertEquals("invalid_rpm", once(valid.copy(rpm = 12_000.0)).recommendation!!.reasonKey)
         assertEquals("invalid_speed", once(valid.copy(speedKmh = -5.0)).recommendation!!.reasonKey)
         assertEquals(RecommendationType.NO_RECOMMENDATION, once(valid.copy(rpm = 12_000.0)).recommendation!!.type)
-        // Manual gear not known / not provided.
-        val unknownGear = operating(speedKmh = 60.0, gear = null)
-        val rec = once(unknownGear).recommendation!!
+        // With ratios known, OBD RPM + speed can infer a missing current gear; without ratios it stays unknown.
+        val inferred = once(operating(speedKmh = 60.0, gear = null)).recommendation!!
+        assertFalse(inferred.reasonKey == "gear_unknown")
+        val noRatios = manual.copy(gearRatios = emptyList(), finalDriveRatio = null)
+        val unknownGear = operating(vehicle = noRatios, speedKmh = 60.0, gear = null)
+        val rec = once(unknownGear, vehicle = noRatios).recommendation!!
         assertEquals("gear_unknown", rec.reasonKey)
         assertEquals(RecommendationType.NO_RECOMMENDATION, rec.type)
         assertNull(rec.voiceTextPt)

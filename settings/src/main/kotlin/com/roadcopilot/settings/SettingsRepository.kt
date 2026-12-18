@@ -24,6 +24,8 @@ class SettingsRepository(context: Context) {
         val avoidHighways = booleanPreferencesKey("avoid_highways")
         val avoidUnpaved = booleanPreferencesKey("avoid_unpaved")
         val rallyMode = booleanPreferencesKey("rally_mode")
+        val routeStrategy = stringPreferencesKey("route_strategy")
+        val vehicleCargoKg = doublePreferencesKey("vehicle_cargo_kg")
         val offlineFirst = booleanPreferencesKey("offline_first")
         val onlineServicesEnabled = booleanPreferencesKey("online_services_enabled")
         val elevationEnabled = booleanPreferencesKey("elevation_enabled")
@@ -86,6 +88,8 @@ class SettingsRepository(context: Context) {
             avoidHighways = prefs[Keys.avoidHighways] ?: d.avoidHighways,
             avoidUnpaved = prefs[Keys.avoidUnpaved] ?: d.avoidUnpaved,
             rallyMode = prefs[Keys.rallyMode] ?: d.rallyMode,
+            routeStrategy = runCatching { com.roadcopilot.routing.RouteStrategy.fromKey(prefs[Keys.routeStrategy] ?: d.routeStrategy).name }.getOrDefault(d.routeStrategy),
+            vehicleCargoKg = (prefs[Keys.vehicleCargoKg] ?: d.vehicleCargoKg).coerceIn(0.0, 2000.0),
             offlineFirst = prefs[Keys.offlineFirst] ?: d.offlineFirst,
             onlineServicesEnabled = prefs[Keys.onlineServicesEnabled] ?: d.onlineServicesEnabled,
             elevationEnabled = prefs[Keys.elevationEnabled] ?: d.elevationEnabled,
@@ -153,6 +157,8 @@ class SettingsRepository(context: Context) {
             prefs[Keys.avoidHighways] = s.avoidHighways
             prefs[Keys.avoidUnpaved] = s.avoidUnpaved
             prefs[Keys.rallyMode] = s.rallyMode
+            prefs[Keys.routeStrategy] = s.routeStrategy
+            prefs[Keys.vehicleCargoKg] = s.vehicleCargoKg.coerceIn(0.0, 2000.0)
             prefs[Keys.offlineFirst] = s.offlineFirst
             prefs[Keys.onlineServicesEnabled] = s.onlineServicesEnabled
             prefs[Keys.elevationEnabled] = s.elevationEnabled

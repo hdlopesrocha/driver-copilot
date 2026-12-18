@@ -258,6 +258,30 @@ class OfflineRouterTest {
     }
 
     @Test
+    fun bicycleProfileRoutesOnRoadsAvoidsMotorwayAndRejectsUnpavedWhenRequested() {
+        val ways = listOf(
+            way(1, listOf(1, 2), listOf(0.0 to 0.0, 200.0 to 0.0), "highway" to "residential", "name" to "Rua Calma", "surface" to "asphalt"),
+            way(2, listOf(2, 3), listOf(200.0 to 0.0, 400.0 to 0.0), "highway" to "cycleway", "name" to "Ciclovia", "surface" to "asphalt"),
+            way(3, listOf(1, 4, 3), listOf(0.0 to 0.0, 200.0 to 250.0, 400.0 to 0.0), "highway" to "motorway", "name" to "Autoestrada", "surface" to "asphalt"),
+            way(4, listOf(2, 5, 3), listOf(200.0 to 0.0, 300.0 to 120.0, 400.0 to 0.0), "highway" to "track", "name" to "Trilho", "surface" to "dirt"),
+        )
+        val graph = OfflineGraphBuilder.build(OsmCorridor(ways = ways, nodes = emptyList(), source = "test"), "bike")
+        val router = OfflineRouter(graph)
+        val request = RouteRequest(geo(0.0, 0.0), geo(400.0, 0.0), profile = RoutingProfile.BICYCLE)
+        val route = router.route(request).getOrThrow().route
+        assertEquals(RoutingProfile.BICYCLE, route.profile)
+        // Bicycle must not use the motorway; primary path is Rua Calma + Ciclovia.
+        assertTrue(route.steps.none { it.roadName == "Autoestrada" })
+        assertTrue(route.steps.any { it.roadName == "Ciclovia" })
+        assertTrue(route.durationSeconds > 60.0) // ~19-20 km/h bicycle model, not 30/50 km/h car speed
+        // Avoid unpaved rejects the dirt track alternative.
+        val pavedOnly = router.route(request.copy(avoidUnpaved = true)).getOrThrow().route
+        assertTrue(pavedOnly.steps.none { it.roadName == "Trilho" })
+        // Foot profile remains unsupported offline.
+        assertTrue(router.route(request.copy(profile = RoutingProfile.FOOT)).isFailure)
+    }
+
+    @Test
     fun snappingAndUnsupportedRequestsFailCleanly() {
         val router = OfflineRouter(OfflineGraphBuilder.build(corridor(), "test"), maxSnapDistanceMeters = 600.0)
         // 5 km away from any graph node.
@@ -268,11 +292,11 @@ class OfflineRouterTest {
         val same = router.route(routeRequest(1.0 to 1.0, 3.0 to -2.0))
         assertTrue(same.isFailure)
         assertTrue(same.exceptionOrNull()!!.message!!.contains("coincidem"))
-        // Waypoints / non-car profiles are rejected with explicit reasons.
+        // Waypoints / unsupported profiles are rejected with explicit reasons.
         val withWaypoint = RouteRequest(geo(0.0, 0.0), geo(100.0, -200.0), waypoints = listOf(geo(50.0, 0.0)))
         assertTrue(router.route(withWaypoint).exceptionOrNull()!!.message!!.contains("Paragens"))
-        val bike = RouteRequest(geo(0.0, 0.0), geo(100.0, -200.0), profile = RoutingProfile.BICYCLE)
-        assertTrue(router.route(bike).exceptionOrNull()!!.message!!.contains("automóvel"))
+        val foot = RouteRequest(geo(0.0, 0.0), geo(100.0, -200.0), profile = RoutingProfile.FOOT)
+        assertTrue(router.route(foot).exceptionOrNull()!!.message!!.contains("bicicleta"))
         // Empty graph.
         val empty = OfflineRouter(OfflineGraphBuilder.build(OsmCorridor(emptyList()), "empty"))
         assertTrue(empty.route(routeRequest(0.0 to 0.0, 100.0 to -200.0)).isFailure)

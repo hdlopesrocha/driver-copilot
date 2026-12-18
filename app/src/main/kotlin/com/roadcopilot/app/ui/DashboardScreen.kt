@@ -68,19 +68,29 @@ fun GearAdvisorCard(vm: AppViewModel, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
+            val isBicycleRecommendation = rec.suggestedChainringTooth != null && rec.suggestedSprocketTooth != null
             val (label, color) = when (rec.type) {
                 RecommendationType.SHIFT_UP -> "Subir de mudança" to Color(0xFF39D98A)
                 RecommendationType.SHIFT_DOWN -> "Reduzir de mudança" to Color(0xFFFFB300)
                 RecommendationType.MAINTAIN -> "Manter mudança" to MaterialTheme.colorScheme.primary
                 RecommendationType.AUTOMATIC_ADVICE -> "Indicação para caixa automática" to Color(0xFF6FE7F2)
                 RecommendationType.EV_ADVICE -> "Condução eficiente (elétrico)" to Color(0xFF39D98A)
+                RecommendationType.GEAR_SUGGESTION -> "Mudança sugerida (modelo do veículo)" to Color(0xFFFFB300)
+                RecommendationType.BICYCLE_GEAR -> "Relação recomendada (bicicleta)" to Color(0xFF39D98A)
                 else -> "Sem recomendação" to MaterialTheme.colorScheme.onSurfaceVariant
             }
             StatusBadge(label, color)
-            InfoRow("Mudança sugerida", rec.suggestedGear?.let { "$it.ª" } ?: "—", emphasize = true)
+            if (rec.modelBased) StatusBadge("MODELO DO VEÍCULO", Color(0xFF6FE7F2))
+            if (isBicycleRecommendation) {
+                InfoRow("Relação sugerida", "Prato ${rec.suggestedChainringTooth}T / carreto ${rec.suggestedSprocketTooth}T", emphasize = true)
+                rec.cadenceRpm?.let { InfoRow("Cadência estimada", "${formatNumber(it, 0)} rpm") }
+                rec.developmentMeters?.let { InfoRow("Desenvolvimento", "${formatNumber(it, 2)} m por pedalada") }
+            } else {
+                InfoRow("Mudança sugerida", rec.suggestedGear?.let { "$it.ª" } ?: "—", emphasize = true)
+            }
             if (rec.predictedRpm != null) InfoRow("Rotação prevista após mudança", "${formatNumber(rec.predictedRpm)} rpm")
             InfoRow("Confiança", "${(rec.confidence * 100).toInt()} %")
-            InfoRow("Carga do motor", rec.engineLoadPercent?.let { "${formatNumber(it)} %" } ?: "—")
+            InfoRow(if (isBicycleRecommendation) "Carga / esforço" else "Carga do motor", rec.engineLoadPercent?.let { "${formatNumber(it)} %" } ?: "—")
             Text("Motivo: ${rec.reasonPt}", style = MaterialTheme.typography.bodyLarge)
             if (rec.associatedCurveId != null) {
                 Text("Associada à aproximação de curva.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
@@ -91,17 +101,25 @@ fun GearAdvisorCard(vm: AppViewModel, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (isSim) StatusBadge("SIMULAÇÃO", Color(0xFFFFB300))
-        // Manual gear selection for vehicles without an observable gear signal.
-        val override = vm.nav.manualGearOverride()
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.setManualGear(((override ?: currentGear ?: 3) - 1).coerceIn(1, 10)) }) { Text("− Mudança") }
-            OutlinedButton(onClick = { vm.setManualGear(((override ?: currentGear ?: 3) + 1).coerceIn(1, 10)) }) { Text("+ Mudança") }
-            OutlinedButton(onClick = { vm.setManualGear(null) }) { Text("Auto (OBD)") }
+        // Manual gear selection for vehicles without an observable gear signal (not applicable to bicycles).
+        val bicycleMode = rec?.suggestedChainringTooth != null
+        if (bicycleMode) {
+            Text(
+                "Recomendação de bicicleta baseada nos dentes do prato/cassete configurados na Garagem, no tipo de bicicleta, na velocidade e na inclinação do terreno.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            val override = vm.nav.manualGearOverride()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.setManualGear(((override ?: currentGear ?: 3) - 1).coerceIn(1, 10)) }) { Text("− Mudança") }
+                OutlinedButton(onClick = { vm.setManualGear(((override ?: currentGear ?: 3) + 1).coerceIn(1, 10)) }) { Text("+ Mudança") }
+                OutlinedButton(onClick = { vm.setManualGear(null) }) { Text("Auto (OBD)") }
+            }
+            Text(
+                if (override != null) "Mudança indicada manualmente: $override.ª (usada para sugestões)." else "Mudança obtida do veículo (OBD/extensão) quando disponível. Sem OBD, o modelo do veículo recomenda com base na velocidade, inclinação e carga.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Text(
-            if (override != null) "Mudança indicada manualmente: $override.ª (usada para sugestões)." else "Mudança obtida do veículo (OBD/extensão) quando disponível. Em veículos manuais sem sensor, indique a mudança atual.",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

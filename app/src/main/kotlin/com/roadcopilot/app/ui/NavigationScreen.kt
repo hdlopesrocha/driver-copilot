@@ -82,9 +82,14 @@ import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.geo.GeoPoint
 import com.roadcopilot.geo.Polyline
 import com.roadcopilot.offlinemaps.NationalPackManifest
+import com.roadcopilot.routing.RoutePlanOptions
+import com.roadcopilot.routing.RoutePlanPolicy
+import com.roadcopilot.routing.RouteStrategy
+import com.roadcopilot.routing.RoutingProfile
 import com.roadcopilot.settings.AppSettings
 import com.roadcopilot.settings.MapOverlayElements
 import com.roadcopilot.vehicle.ParameterId
+import com.roadcopilot.vehicle.VehicleConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.maplibre.android.camera.CameraPosition
@@ -1101,15 +1106,148 @@ private fun RouteOverviewContent(
         }
     }
     val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
+    val vehicles by vm.vehicles.collectAsStateWithLifecycle()
+    val allVehicleProfiles by vm.allVehicleProfiles.collectAsStateWithLifecycle()
+    val originResults by vm.plannerOriginResults.collectAsStateWithLifecycle()
+    val destinationResults by vm.plannerDestinationResults.collectAsStateWithLifecycle()
+    val activeVehicleEntity = vehicles.firstOrNull { it.id == settings.activeVehicleId } ?: vehicles.firstOrNull()
+    val activeVehicleConfig = allVehicleProfiles.firstOrNull { it.vehicleId == settings.activeVehicleId }
+        ?.let { profile -> vm.container.run { profile.toConfig() } } ?: VehicleConfig.defaultPetrolManual()
+    val requestedProfile = RoutingProfile.fromKey(settings.routingProfile)
+    val supportedStrategies = RoutePlanPolicy.supportedStrategies(requestedProfile, activeVehicleConfig)
+    val selectedStrategy = RouteStrategy.fromKey(settings.routeStrategy).takeIf { it in supportedStrategies } ?: RouteStrategy.BALANCED
+    val normalizedOptions = RoutePlanPolicy.normalize(
+        RoutePlanOptions(
+            strategy = selectedStrategy, profile = requestedProfile,
+            avoidTolls = settings.avoidTolls, avoidHighways = settings.avoidHighways,
+            avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
+            rallyMode = settings.rallyMode, cargoLoadKg = settings.vehicleCargoKg,
+        ),
+        activeVehicleConfig,
+    )
+    var originQuery by rememberSaveable { mutableStateOf("") }
+    var destinationQuery by rememberSaveable { mutableStateOf("") }
+    var selectedOrigin by remember { mutableStateOf<Pair<String, GeoPoint>?>(null) }
+    var selectedDestination by remember { mutableStateOf<Pair<String, GeoPoint>?>(null) }
+    var cargoDraft by rememberSaveable { mutableStateOf(if (settings.vehicleCargoKg > 0.0) formatNumber(settings.vehicleCargoKg, 0) else "") }
+
+    SectionCard(title = "Veículo e tipo de rota") {
+        Text("Veículo ativo", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            vehicles.forEach { vehicle ->
+                FilterChip(
+                    selected = vehicle.id == settings.activeVehicleId,
+                    onClick = {
+                        vm.selectVehicle(vehicle.id, replanIfPlanned = !navUi.active && route != null && !navUi.planning)
+                    },
+                    label = { Text(vehicle.name) },
+                )
+            }
+        }
+        val activeLabel = buildString {
+            append(activeVehicleEntity?.name ?: "O meu veículo")
+            append(" · ").append(activeVehicleConfig.vehicleType.labelPt)
+            activeVehicleConfig.bikeType?.let { append(" (").append(it.labelPt).append(")") }
+            if (activeVehicleConfig.usesBicycleTransmission) {
+                append(" · prato ").append(activeVehicleConfig.chainringsTeeth.joinToString("/")).append("T")
+                append(" · cassete ").append(activeVehicleConfig.cassetteTeeth.first()).append("-").append(activeVehicleConfig.cassetteTeeth.last()).append("T")
+            }
+            if (normalizedOptions.profile == RoutingProfile.BICYCLE) append(" · perfil bicicleta")
+        }
+        Text(activeLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+
+        Text("Tipo de rota (ajustado ao veículo)", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            supportedStrategies.forEach { strategy ->
+                FilterChip(
+                    selected = selectedStrategy == strategy,
+                    enabled = !navUi.active,
+                    onClick = {
+                        vm.setRouteStrategy(strategy, replanIfPlanned = route != null && !navUi.planning)
+                    },
+                    label = { Text(strategy.labelPt) },
+                )
+            }
+        }
+        Text(selectedStrategy.descriptionPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val adjusted = buildList {
+            add(
+                when (normalizedOptions.profile) {
+                    RoutingProfile.BICYCLE -> "perfil bicicleta"
+                    RoutingProfile.FOOT -> "perfil a pé"
+                    RoutingProfile.CAR -> if (activeVehicleConfig.vehicleType == com.roadcopilot.vehicle.VehicleType.MOTORCYCLE) "perfil motociclo (automóvel)" else "perfil automóvel"
+                },
+            )
+            if (normalizedOptions.avoidHighways) add("sem autoestradas")
+            if (normalizedOptions.avoidTolls) add("sem portagens")
+            if (normalizedOptions.avoidUnpaved) add("sem não pavimentado")
+            if (normalizedOptions.rallyMode) add("Rally mode")
+            if (normalizedOptions.cargoLoadKg > 0.0) add("carga ${formatNumber(normalizedOptions.cargoLoadKg, 0)} kg")
+        }.joinToString(" · ")
+        Text("Ajustado: $adjusted", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(
+            value = cargoDraft,
+            onValueChange = { text ->
+                cargoDraft = text.filter { it.isDigit() || it == '.' || it == ',' }
+                cargoDraft.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.0..2000.0 }?.let { kg ->
+                    vm.updateSettings { it.copy(vehicleCargoKg = kg) }
+                }
+            },
+            label = { Text("Carga do veículo (kg) — usada no modelo de mudanças e consumo") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+        )
+        if (route != null && !navUi.active) {
+            OutlinedButton(onClick = { vm.replanCurrentRoute() }, enabled = !navUi.planning) {
+                Text(if (navUi.planning) "A recalcular…" else "Recalcular rota com estas opções")
+            }
+        } else if (navUi.active) {
+            Text("Navegação em curso: pode trocar de veículo para ajustar as recomendações de mudanças; termine a navegação para recalcular a rota.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
     if (route == null) {
         if (!navUi.planning) {
-            SectionCard(title = "Sem rota planeada") {
-                Text(
-                    "Pesquise um destino no mapa ou toque longamente no mapa para planear uma rota. Também pode abrir uma rota de exemplo.",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+            SectionCard(title = "Planear rota (origem / destino)") {
+                Text("Indique a origem (por predefinição a posição atual) e o destino, escolha o veículo e o tipo de rota acima e calcule. Também pode pesquisar diretamente no mapa.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Origem: ${selectedOrigin?.first ?: "Posição atual"}", style = MaterialTheme.typography.bodyLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(originQuery, { originQuery = it }, label = { Text("Pesquisar origem") }, modifier = Modifier.weight(1f), singleLine = true)
+                    TextButton(onClick = { if (originQuery.isNotBlank()) vm.searchPlannerOrigin(originQuery) }) { Text("Procurar") }
+                }
+                originResults.take(4).forEach { place ->
+                    TextButton(onClick = {
+                        selectedOrigin = place.displayName.substringBefore(',').ifBlank { place.displayName } to place.point
+                        originQuery = place.displayName.take(60)
+                        vm.clearPlannerSearch()
+                    }) { Text(place.displayName.take(100)) }
+                }
+                Text("Destino: ${selectedDestination?.first ?: "—"}", style = MaterialTheme.typography.bodyLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(destinationQuery, { destinationQuery = it }, label = { Text("Pesquisar destino") }, modifier = Modifier.weight(1f), singleLine = true)
+                    TextButton(onClick = { if (destinationQuery.isNotBlank()) vm.searchPlannerDestination(destinationQuery) }) { Text("Procurar") }
+                }
+                destinationResults.take(4).forEach { place ->
+                    TextButton(onClick = {
+                        selectedDestination = place.displayName.substringBefore(',').ifBlank { place.displayName } to place.point
+                        destinationQuery = place.displayName.take(60)
+                        vm.clearPlannerSearch()
+                    }) { Text(place.displayName.take(100)) }
+                }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onOpenMap) { Text("Abrir mapa") }
+                    Button(
+                        onClick = {
+                            val dest = selectedDestination ?: return@Button
+                            val origin = selectedOrigin
+                            vm.clearPlannerSearch()
+                            if (origin != null) {
+                                vm.planRouteFromTo(origin.second, origin.first, dest.second, dest.first)
+                            } else {
+                                vm.planRouteToCurrentMapCenter(dest.second, dest.first)
+                            }
+                        },
+                        enabled = selectedDestination != null,
+                    ) { Text("Calcular rota") }
+                    OutlinedButton(onClick = onOpenMap) { Text("Abrir mapa") }
                     OutlinedButton(onClick = { vm.planRouteToCurrentMapCenter(GeoPoint(38.7223, -9.1393), "Lisboa (centro)") }) { Text("Exemplo: Lisboa") }
                 }
             }
@@ -1134,6 +1272,7 @@ private fun RouteOverviewContent(
             if (route.rallyMode) StatusBadge("Rally: caminhos de terra", Color(0xFFB300))
             StatusBadge("${route.steps.size} manobras", MaterialTheme.colorScheme.primary)
         }
+        InfoRow("Origem", navUi.originName ?: "Posição atual")
         InfoRow("Distância total", formatDistance(route.distanceMeters))
         InfoRow("Duração estimada", formatDuration(route.durationSeconds))
         if (navUi.active) {
@@ -1178,6 +1317,8 @@ private fun RouteOverviewContent(
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (sc.badgesPt.isNotEmpty()) Text("Destaques: ${sc.badgesPt.joinToString(" · ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        sc.totalAscentMeters?.let { ascent -> Text("Subida acumulada estimada: ${formatNumber(ascent, 0)} m", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        sc.energyMetric?.let { energy -> Text("Consumo/energia estimado (${selectedStrategy.labelPt}): ${formatNumber(energy, 2)} ${sc.energyUnitLabel ?: "L"}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         if (sc.warningsPt.isNotEmpty()) Text("Avisos: ${sc.warningsPt.joinToString(" ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(ranking.advisoryDisclaimerPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -64,6 +64,8 @@ import com.roadcopilot.vehicle.TelemetrySource
 import com.roadcopilot.vehicle.TorquePoint
 import com.roadcopilot.vehicle.TransmissionType
 import com.roadcopilot.vehicle.VehicleConfig
+import com.roadcopilot.vehicle.VehicleType
+import com.roadcopilot.vehicle.BikeType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -495,18 +497,30 @@ class AppContainer @Inject constructor(
         }
     }
 
+    suspend fun deleteVehicle(vehicleId: String): Boolean {
+        if (vehicleId == "default" || vehicleId == activeVehicleId) return false
+        db.vehicleDao().delete(vehicleId)
+        db.vehicleProfileDao().getLatestForVehicle(vehicleId)?.let { db.vehicleProfileDao().delete(it.profileId) }
+        return true
+    }
+
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     fun VehicleConfig.toEntity(vehicleId: String, name: String): VehicleProfileEntity {
         val ratios = buildJsonArray { gearRatios.forEach { add(JsonPrimitive(it)) } }.toString()
         val torque = buildJsonArray {
             torqueCurve.forEach { p -> addJsonObject { put("rpm", p.rpm); put("torqueNm", p.torqueNm) } }
         }.toString()
+        val chainrings = buildJsonArray { chainringsTeeth.forEach { add(JsonPrimitive(it)) } }.toString()
+        val cassette = buildJsonArray { cassetteTeeth.forEach { add(JsonPrimitive(it)) } }.toString()
         return VehicleProfileEntity(
             profileId = id, vehicleId = vehicleId, name = name, engineType = engineType.name, fuelType = fuelType.name,
             transmissionType = transmissionType.name, displacementCc = displacementCc, maxRpm = maxRpm, idleRpm = idleRpm,
             recommendedRpmMin = recommendedRpmMin, recommendedRpmMax = recommendedRpmMax, torqueCurveJson = torque,
             gearCount = gearCount, gearRatiosJson = ratios, finalDriveRatio = finalDriveRatio, wheelRadiusMeters = wheelRadiusMeters,
             tankCapacityLiters = tankCapacityLiters, fuelPricePerLiter = fuelPricePerLiter, userValidated = userValidated, updatedAt = time.nowMillis(),
+            vehicleType = vehicleType.name, bikeType = bikeType?.name, chainringsJson = chainrings, cassetteJson = cassette,
+            curbWeightKg = curbWeightKg, maxLoadKg = maxLoadKg, typicalConsumptionL100 = typicalConsumptionL100,
+            batteryCapacityWh = batteryCapacityWh, typicalWhPerKm = typicalWhPerKm,
         )
     }
 
@@ -527,6 +541,12 @@ class AppContainer @Inject constructor(
         gearRatios = runCatching { (json.parseToJsonElement(gearRatiosJson) as JsonArray).mapNotNull { it.jsonPrimitive.doubleOrNull } }.getOrDefault(emptyList()),
         finalDriveRatio = finalDriveRatio, wheelRadiusMeters = wheelRadiusMeters, tankCapacityLiters = tankCapacityLiters,
         fuelPricePerLiter = fuelPricePerLiter, userValidated = userValidated,
+        vehicleType = runCatching { VehicleType.valueOf(vehicleType) }.getOrDefault(VehicleType.CAR),
+        bikeType = runCatching { bikeType?.let { BikeType.valueOf(it) } }.getOrNull(),
+        chainringsTeeth = runCatching { (json.parseToJsonElement(chainringsJson) as JsonArray).mapNotNull { it.jsonPrimitive.intOrNull } }.getOrDefault(emptyList()),
+        cassetteTeeth = runCatching { (json.parseToJsonElement(cassetteJson) as JsonArray).mapNotNull { it.jsonPrimitive.intOrNull } }.getOrDefault(emptyList()),
+        curbWeightKg = curbWeightKg, maxLoadKg = maxLoadKg, typicalConsumptionL100 = typicalConsumptionL100,
+        batteryCapacityWh = batteryCapacityWh, typicalWhPerKm = typicalWhPerKm,
     )
 
     // ------------------------------------------------------------------ speech output loop

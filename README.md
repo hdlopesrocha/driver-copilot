@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 219 unit tests (JVM + Android local unit tests, 31 test classes)
+./gradlew test                 # 239 unit tests (JVM + Android local unit tests, 36 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -80,6 +80,29 @@ by the user before installation.
   confidence-based map matching, off-route detection and recalculation (including offline
   recalculation from downloaded graphs or the active/saved route's captured OSM corridor), and route
   snapshots for offline reuse.
+- **Bicycle mode, GPX and route manager**: select a bicycle, e-bike or e-scooter in the garage or set
+  the bicycle routing profile; route planning switches to the bicycle profile, avoids motorways,
+  adjusts avoid-unpaved to road vs mountain bikes (offline A* supports bicycle routing; runtime
+  graphs include bicycle-accessible cycleways/paths/tracks). The `Rotas e GPX` section imports GPX
+  tracks/routes (`trkpt`/`rtept`, optional elevation), saves the current planned/active route with an
+  offline snapshot, loads saved routes into the map/route screen, starts navigation offline and
+  exports GPX with elevation; routes can be deleted or exported from the manager.
+- **Vehicle garage and complete catalog**: search a built-in catalog (cars, vans, motorcycles, road/
+  mountain/hybrid bicycles, e-bikes and e-scooters) with indicative gear ratios, torque curves,
+  weights, consumption/energy values and chainring/cassette teeth; add, select, edit or delete user
+  vehicles with custom properties. Room schema migrated to v5.
+- **Vehicle selection and route types**: when planning/navigating in `Rota completa` choose the
+  vehicle and route type: Recomendada, Mais curta, Menos subida (elevation gain), Estrada, Mais fácil,
+  Menor consumo (vehicle energy model), Sem portagens, Sem autoestradas. Options are adapted per
+  vehicle/profile (bicycles hide irrelevant tolls, mountain bikes allow trails unless "Estrada" is
+  chosen), origin/destination can be searched directly, cargo load (kg) feeds the model, and changing
+  vehicle/strategy replans the planned route.
+- **Vehicle-aware gear advice**: without OBD RPM a vehicle-property model uses speed, terrain grade,
+  cargo load, mass, gear ratios/final drive, wheel radius and torque curve to recommend gear
+  up/down/hold or a target gear; with OBD active the existing RPM/load/curve logic is complemented
+  with ratio-based gear inference. Bicycles/e-bikes recommend front chainring and rear sprocket by
+  teeth ratios and road/mountain/hybrid cadence targets (showing cadence and development); e-scooters
+  receive no-gear/energy advice.
 - **Road geometry engine**: resampling, Savitzky–Golay smoothing, signed curvature (heading derivative +
   Menger circumcircle cross-check), segmentation, five-level classification (very slight → very
   sharp), hairpins, tightening/opening/compound shapes, S-curves, reverse curves, consecutive sharp

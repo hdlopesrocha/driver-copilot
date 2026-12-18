@@ -77,6 +77,7 @@ class CompactNationalGraph(
             "primary", "primary_link", "secondary", "secondary_link",
             "tertiary", "tertiary_link", "unclassified", "residential",
             "living_street", "service", "road", "track",
+            "cycleway", "path", "footway", "pedestrian", "bridleway", "steps",
         )
         private val MAGIC = "RCNATGR1".toByteArray(Charsets.US_ASCII)
 
@@ -225,7 +226,9 @@ class CompactNationalRouter(
     private val maxSpeedMps: Double = graph.maxSpeedKmh / 3.6
 
     fun route(request: RouteRequest): Result<OfflineRouteResult> = runCatching {
-        if (request.profile != RoutingProfile.CAR) error("Apenas o perfil de automóvel é suportado fora de linha.")
+        if (request.profile != RoutingProfile.CAR && request.profile != RoutingProfile.BICYCLE) {
+            error("Apenas os perfis de automóvel e bicicleta são suportados fora de linha.")
+        }
         if (request.waypoints.isNotEmpty()) error("Paragens intermédias não são suportadas no cálculo offline.")
         if (graph.edgeCount == 0 || graph.nodeCount == 0) error("Não existem dados de estrada descarregados para esta região.")
         val fromSnap = nearestNode(request.origin) ?: error("O ponto de partida está a mais de ${maxSnapDistanceMeters.toInt()} m da rede rodoviária descarregada.")
@@ -274,6 +277,12 @@ class CompactNationalRouter(
     }
 
     private fun edgeAllowed(edge: Int, request: RouteRequest): Boolean {
+        val roadClass = graph.edgeRoadClass(edge)
+        if (request.profile == RoutingProfile.BICYCLE) {
+            if (!OfflineGraphBuilder.isBicycleGraphClass(roadClass)) return false
+            return BicycleRouting.isAllowedClass(roadClass, request.avoidUnpaved && !request.rallyMode, graph.edgePaved(edge))
+        }
+        if (!OfflineGraphBuilder.isCarGraphClass(roadClass)) return false
         if (request.avoidTolls && graph.edgeToll(edge)) return false
         if (request.avoidHighways) {
             val cls = graph.edgeClass[edge].toInt() and 0xFF
@@ -286,6 +295,26 @@ class CompactNationalRouter(
         }
         return true
     }
+
+    private fun edgeTravelSeconds(edge: Int, request: RouteRequest): Double {
+        val distance = graph.edgeDistanceMeters[edge].toDouble()
+        return if (request.profile == RoutingProfile.BICYCLE) {
+            distance / (BicycleRouting.speedKmh(graph.edgeRoadClass(edge), graph.edgePaved(edge)) / 3.6)
+        } else distance / (graph.edgeSpeed(edge) / 3.6)
+    }
+
+    private fun edgeCostSeconds(edge: Int, request: RouteRequest): Double {
+        val travel = edgeTravelSeconds(edge, request)
+        return if (request.profile == RoutingProfile.BICYCLE) {
+            travel * BicycleRouting.costMultiplier(graph.edgeRoadClass(edge))
+        } else {
+            val rallyFactor = if (request.rallyMode) RallyRouting.multiplier(graph.edgePaved(edge), graph.edgeRoadClass(edge)) else 1.0
+            travel * rallyFactor
+        }
+    }
+
+    private fun maxSpeedMpsFor(request: RouteRequest): Double =
+        if (request.profile == RoutingProfile.BICYCLE) BicycleRouting.MAX_SPEED_MPS else maxSpeedMps
 
     private fun turnAllowed(viaNode: Int, incomingWay: Int, outgoingWay: Int): Boolean {
         if (incomingWay < 0) return true
@@ -310,8 +339,8 @@ class CompactNationalRouter(
     private fun keyNode(key: Long): Int = (key ushr 32).toInt()
     private fun keyWay(key: Long): Int = ((key and 0xFFFFFFFFL).toInt()) - 1
 
-    private fun heuristic(node: Int, target: Int): Double =
-        GeoMath.haversineMeters(graph.nodePoint(node), graph.nodePoint(target)) / maxSpeedMps
+    private fun heuristic(node: Int, target: Int, maxMps: Double = maxSpeedMps): Double =
+        GeoMath.haversineMeters(graph.nodePoint(node), graph.nodePoint(target)) / maxMps
 
     private fun search(from: Int, to: Int, bannedEdges: Set<Int>, request: RouteRequest): SearchPath? {
         val gScore = HashMap<Long, Double>()
@@ -320,7 +349,8 @@ class CompactNationalRouter(
         val start = stateKey(from, -1)
         gScore[start] = 0.0
         var sequence = 0L
-        queue.add(QueueEntry(heuristic(from, to), 0.0, start, sequence++))
+        val maxHeuristicMps = maxSpeedMpsFor(request)
+        queue.add(QueueEntry(heuristic(from, to, maxHeuristicMps), 0.0, start, sequence++))
         var goal: Long? = null
         while (queue.isNotEmpty()) {
             val current = queue.poll()
@@ -338,15 +368,14 @@ class CompactNationalRouter(
                 if (!turnAllowed(node, incomingWay, nextWay)) continue
                 val nextNode = graph.edgeTo[edge]
                 val turnPenalty = if (incomingWay >= 0 && incomingWay != nextWay) OfflineRouter.TURN_PENALTY_SECONDS else 0.0
-                val rallyFactor = if (request.rallyMode) RallyRouting.multiplier(graph.edgePaved(edge), graph.edgeRoadClass(edge)) else 1.0
-                val edgeTime = graph.edgeDistanceMeters[edge] / (graph.edgeSpeed(edge) / 3.6) * rallyFactor
+                val edgeTime = edgeCostSeconds(edge, request)
                 val nextKey = stateKey(nextNode, nextWay)
                 val tentative = best + edgeTime + turnPenalty
                 val existing = gScore[nextKey]
                 if (existing == null || tentative < existing - 1e-9) {
                     gScore[nextKey] = tentative
                     cameFrom[nextKey] = Prev(current.key, edge)
-                    queue.add(QueueEntry(tentative + heuristic(nextNode, to), tentative, nextKey, sequence++))
+                    queue.add(QueueEntry(tentative + heuristic(nextNode, to, maxHeuristicMps), tentative, nextKey, sequence++))
                 }
             }
         }
@@ -376,7 +405,7 @@ class CompactNationalRouter(
         for (e in edges) {
             val d = graph.edgeDistanceMeters[e].toDouble()
             distance += d
-            duration += d / (graph.edgeSpeed(e) / 3.6)
+            duration += edgeTravelSeconds(e, request)
         }
         data class Group(val edges: MutableList<Int> = ArrayList(), var name: String? = null, var wayId: Long = -1, var roadClass: String = "")
         val groups = ArrayList<Group>()
@@ -402,7 +431,7 @@ class CompactNationalRouter(
             for (e in group.edges) {
                 val d = graph.edgeDistanceMeters[e].toDouble()
                 groupDistance += d
-                groupDuration += d / (graph.edgeSpeed(e) / 3.6)
+                groupDuration += edgeTravelSeconds(e, request)
                 nodeCursor++
                 geometry.add(graph.nodePoint(nodes[nodeCursor]))
             }
@@ -447,7 +476,7 @@ class CompactNationalRouter(
             ),
         )
         return Route(
-            providerId = "offline", profile = RoutingProfile.CAR, geometry = coordinates, distanceMeters = distance,
+            providerId = "offline", profile = request.profile, geometry = coordinates, distanceMeters = distance,
             durationSeconds = duration, steps = steps, attribution = "© OpenStreetMap contributors (ODbL)",
             avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways, avoidUnpaved = request.avoidUnpaved,
             rallyMode = request.rallyMode, isOffline = true, dataSource = "Offline road graph" + if (graph.regionName.isNotBlank()) " (${graph.regionName})" else "",

@@ -48,6 +48,7 @@ import com.roadcopilot.profile.ProfileBounds
 import com.roadcopilot.profile.ProfileType
 import com.roadcopilot.settings.AppSettings
 import com.roadcopilot.settings.MapOverlayElements
+import com.roadcopilot.routing.RouteStrategy
 import com.roadcopilot.tts.TtsState
 import com.roadcopilot.vehicle.ConsumptionUnit
 import com.roadcopilot.vehicle.FuelType
@@ -201,7 +202,17 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
 
         SectionCard(title = "Navegação e encaminhamento") {
             ChipRow(listOf("osrm" to "OSRM", "valhalla" to "Valhalla"), settings.routingProvider) { v -> update { it.copy(routingProvider = v) } }
-            ChipRow(listOf("CAR" to "Automóvel", "BICYCLE" to "Bicicleta", "FOOT" to "A pé"), settings.routingProfile) { v -> update { it.copy(routingProfile = v) } }
+            Text("Perfil de encaminhamento", style = MaterialTheme.typography.bodyLarge)
+            ChipRow(listOf("CAR" to "Automóvel", "BICYCLE" to "Bicicleta (modo bicicleta)", "FOOT" to "A pé"), settings.routingProfile) { v -> update { it.copy(routingProfile = v) } }
+            Text("O veículo ativo selecionado na Garagem adapta automaticamente o perfil: bicicletas, bicicletas elétricas e trotinetes elétricas usam sempre o modo bicicleta (sem autoestradas). Para adicionar veículos, pesquise no catálogo completo na Garagem.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Tipo de rota preferido", style = MaterialTheme.typography.bodyLarge)
+            ChipRow(RouteStrategy.entries.map { it.name to it.labelPt }, settings.routeStrategy) { v -> update { it.copy(routeStrategy = v) } }
+            Text("O tipo de rota pode ser alterado ao planear em Rota completa e é ajustado ao veículo (por exemplo, bicicleta de estrada evita caminhos não pavimentados; bicicleta de montanha permite-os; sem portagens fica indisponível em bicicleta).", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Field(
+                "Carga do veículo (kg)", if (settings.vehicleCargoKg > 0.0) formatNumber(settings.vehicleCargoKg, 0) else "",
+                { v -> v.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.0..2000.0 }?.let { kg -> update { it.copy(vehicleCargoKg = kg) } } },
+                Modifier.fillMaxWidth(),
+            )
             SwitchRow("Evitar portagens", settings.avoidTolls, { v -> update { it.copy(avoidTolls = v) } })
             SwitchRow("Evitar autoestradas", settings.avoidHighways, { v -> update { it.copy(avoidHighways = v) } })
             SwitchRow("Evitar estradas não pavimentadas", settings.avoidUnpaved, { v -> update { it.copy(avoidUnpaved = v) } }, "Aplicado no encaminhamento local offline; ignorado no Rally mode (que prefere caminhos de terra). Em OSRM depende do perfil do servidor.")

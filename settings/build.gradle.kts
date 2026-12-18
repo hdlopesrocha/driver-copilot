@@ -17,6 +17,7 @@ android {
 dependencies {
     api(project(":core:network"))
     api(project(":driving-profile"))
+    implementation(project(":routing"))
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)

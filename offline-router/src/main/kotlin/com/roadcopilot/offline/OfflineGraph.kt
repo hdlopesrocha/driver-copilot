@@ -83,6 +83,14 @@ object OfflineGraphBuilder {
     )
     private val noAccessValues = setOf("no", "private")
 
+    private val bicycleSharedHighways = drivableHighways - setOf("motorway", "motorway_link", "trunk", "trunk_link")
+    private val bicycleOnlyHighways = setOf("cycleway", "path", "footway", "pedestrian", "bridleway")
+    private val bicycleHighways = bicycleSharedHighways + bicycleOnlyHighways
+
+    fun isCarGraphClass(roadClass: String): Boolean = roadClass.lowercase(Locale.ROOT) in drivableHighways
+
+    fun isBicycleGraphClass(roadClass: String): Boolean = roadClass.lowercase(Locale.ROOT) in bicycleHighways
+
     fun isDrivableForCar(attrs: RoadAttributes, tags: Map<String, String>): Boolean {
         val highway = attrs.highwayClass ?: return false
         if (highway in excludedHighways || highway !in drivableHighways) return false
@@ -91,6 +99,27 @@ object OfflineGraphBuilder {
         if (motor != null) return motor.lowercase(Locale.ROOT) !in noAccessValues
         val access = attrs.access?.lowercase(Locale.ROOT)
         if (access != null && access in noAccessValues) return false
+        return true
+    }
+
+    fun isBicycleAccessible(attrs: RoadAttributes, tags: Map<String, String>): Boolean {
+        val highway = attrs.highwayClass ?: return false
+        if (attrs.construction) return false
+        if (highway !in bicycleHighways) return false
+        val bicycle = tags["bicycle"]?.lowercase(Locale.ROOT)
+        val access = attrs.access?.lowercase(Locale.ROOT)
+        if (bicycle != null && bicycle in noAccessValues) return false
+        if (highway in bicycleOnlyHighways) {
+            return when (highway) {
+                "cycleway", "path", "bridleway" -> bicycle !in noAccessValues && access !in noAccessValues
+                "footway", "pedestrian" -> bicycle == "yes" || bicycle == "designated" || bicycle == "permissive"
+                else -> false
+            }
+        }
+        if (bicycle == "yes" || bicycle == "designated" || bicycle == "permissive") return true
+        if (access != null && access in noAccessValues) return false
+        val motor = tags["motorcar"] ?: tags["motor_vehicle"] ?: tags["vehicle"]
+        if (motor != null && motor.lowercase(Locale.ROOT) in noAccessValues) return true
         return true
     }
 
@@ -108,7 +137,9 @@ object OfflineGraphBuilder {
 
         for (way in corridor.ways.sortedBy { it.id }) {
             val attrs = OsmTagExtractor.attributes(way.tags)
-            if (!isDrivableForCar(attrs, way.tags.values)) continue
+            val carAccess = isDrivableForCar(attrs, way.tags.values)
+            val bicycleAccess = isBicycleAccessible(attrs, way.tags.values)
+            if (!carAccess && !bicycleAccess) continue
             if (way.points.size < 2) continue
             val nodeIds: List<Long> = if (way.nodeIds.size == way.points.size) way.nodeIds else {
                 // Geometry without node refs: synthesise per-way nodes (the way is disconnected from others).

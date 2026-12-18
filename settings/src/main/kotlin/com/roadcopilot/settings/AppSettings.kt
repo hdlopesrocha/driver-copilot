@@ -12,6 +12,8 @@ data class AppSettings(
     val avoidHighways: Boolean = false,
     val avoidUnpaved: Boolean = false,
     val rallyMode: Boolean = false,
+    val routeStrategy: String = "BALANCED", // RouteStrategy enum key
+    val vehicleCargoKg: Double = 0.0,
     val offlineFirst: Boolean = true,
     val onlineServicesEnabled: Boolean = true,
     val elevationEnabled: Boolean = true,

@@ -40,6 +40,15 @@ data class VehicleProfileEntity(
     val userValidated: Boolean = false,
     val thresholdsJson: String = "{}",
     val updatedAt: Long,
+    val vehicleType: String = "CAR",
+    val bikeType: String? = null,
+    val chainringsJson: String = "[]",
+    val cassetteJson: String = "[]",
+    val curbWeightKg: Double? = null,
+    val maxLoadKg: Double? = null,
+    val typicalConsumptionL100: Double? = null,
+    val batteryCapacityWh: Double? = null,
+    val typicalWhPerKm: Double? = null,
 )
 
 @Entity(tableName = "obd_adapters", indices = [Index(value = ["address"], unique = true)])

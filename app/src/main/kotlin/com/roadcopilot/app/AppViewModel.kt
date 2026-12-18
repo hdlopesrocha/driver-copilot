@@ -9,6 +9,7 @@ import com.roadcopilot.copilot.AnnouncementStage
 import com.roadcopilot.copilot.SpeechRequest
 import com.roadcopilot.copilot.SpeechTargetType
 import com.roadcopilot.app.intelligence.IntelligenceLiveState
+import com.roadcopilot.app.ui.formatDistance
 import com.roadcopilot.database.DiagnosticCodeEntity
 import com.roadcopilot.database.DriverLearningEntity
 import com.roadcopilot.database.RoadMemoryFeatureEntity
@@ -50,6 +51,7 @@ import com.roadcopilot.vehicle.ParameterId
 import com.roadcopilot.vehicle.SpeedState
 import com.roadcopilot.vehicle.TelemetrySample
 import com.roadcopilot.vehicle.VehicleConfig
+import com.roadcopilot.vehicle.VehicleCatalogEntry
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -101,6 +103,7 @@ class AppViewModel @Inject constructor(
     val codes: StateFlow<List<DiagnosticCodeEntity>> = activeVehicleId.flatMapLatest { id -> db.diagnosticDao().observeCodes(id) }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val connectionEvents: StateFlow<List<ObdConnectionEventEntity>> = db.healthDao().observeConnectionEvents(40).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val vehicleProfiles: StateFlow<List<VehicleProfileEntity>> = activeVehicleId.flatMapLatest { id -> db.vehicleProfileDao().observeForVehicle(id) }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allVehicleProfiles: StateFlow<List<VehicleProfileEntity>> = db.vehicleProfileDao().observeAll().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val profiles: StateFlow<List<DrivingProfile>> = combine(activeProfile, customProfiles) { _, custom -> mergedProfiles(custom) }.stateIn(
         viewModelScope, SharingStarted.Eagerly, DrivingProfiles.builtIns(),
     )
@@ -131,6 +134,12 @@ class AppViewModel @Inject constructor(
     val searchResults: StateFlow<List<Place>> = _searchResults.asStateFlow()
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
+    private val _plannerOriginResults = MutableStateFlow<List<Place>>(emptyList())
+    val plannerOriginResults: StateFlow<List<Place>> = _plannerOriginResults.asStateFlow()
+    private val _plannerDestinationResults = MutableStateFlow<List<Place>>(emptyList())
+    val plannerDestinationResults: StateFlow<List<Place>> = _plannerDestinationResults.asStateFlow()
+    private val _plannerSearching = MutableStateFlow(false)
+    val plannerSearching: StateFlow<Boolean> = _plannerSearching.asStateFlow()
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
     private val _diagnosticReport = MutableStateFlow<DiagnosticReport?>(null)
@@ -180,7 +189,50 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { nav.planRoute(point, name) }
     }
 
-    fun startNavigation() { viewModelScope.launch { nav.startNavigation() } }
+    fun planRouteFromTo(
+        origin: com.roadcopilot.geo.GeoPoint, originName: String,
+        destination: com.roadcopilot.geo.GeoPoint, destinationName: String,
+    ) {
+        viewModelScope.launch { nav.planRoute(destination, destinationName, originOverride = origin, originNameOverride = originName) }
+    }
+
+    fun replanCurrentRoute() = nav.replanCurrentRoute()
+
+    fun searchPlannerOrigin(query: String) {
+        viewModelScope.launch {
+            _plannerSearching.value = true
+            _plannerDestinationResults.value = emptyList()
+            nav.search(query)
+                .onSuccess { _plannerOriginResults.value = it; if (it.isEmpty()) toast("Nenhum local encontrado.") }
+                .onFailure { _plannerOriginResults.value = emptyList(); toast(it.message ?: "Falha na pesquisa.") }
+            _plannerSearching.value = false
+        }
+    }
+
+    fun searchPlannerDestination(query: String) {
+        viewModelScope.launch {
+            _plannerSearching.value = true
+            _plannerOriginResults.value = emptyList()
+            nav.search(query)
+                .onSuccess { _plannerDestinationResults.value = it; if (it.isEmpty()) toast("Nenhum local encontrado.") }
+                .onFailure { _plannerDestinationResults.value = emptyList(); toast(it.message ?: "Falha na pesquisa.") }
+            _plannerSearching.value = false
+        }
+    }
+
+    fun clearPlannerSearch() {
+        _plannerOriginResults.value = emptyList()
+        _plannerDestinationResults.value = emptyList()
+        _plannerSearching.value = false
+    }
+
+    fun startNavigation() {
+        viewModelScope.launch {
+            val savedId = navUi.value.plannedSavedRouteId
+            val entity = savedId?.let { runCatching { db.routeDao().getRoute(it) }.getOrNull() }
+            if (entity != null) nav.startSavedRoute(entity) else nav.startNavigation()
+        }
+    }
     fun stopNavigation() { nav.stopNavigation() }
     fun selectRoute(index: Int) = nav.selectPlannedRoute(index)
 
@@ -251,11 +303,20 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    fun selectVehicle(vehicleId: String) {
+    fun selectVehicle(vehicleId: String, replanIfPlanned: Boolean = false) {
         viewModelScope.launch {
             container.db.vehicleDao().clearDefaults(); container.db.vehicleDao().setDefault(vehicleId)
             container.settingsRepository.update { it.copy(activeVehicleId = vehicleId) }
             container.activeVehicleId = vehicleId
+            runCatching { container.activeVehicleConfig() }
+            if (replanIfPlanned) nav.replanCurrentRoute()
+        }
+    }
+
+    fun setRouteStrategy(strategy: com.roadcopilot.routing.RouteStrategy, replanIfPlanned: Boolean = false) {
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(routeStrategy = strategy.name) }
+            if (replanIfPlanned) nav.replanCurrentRoute()
         }
     }
 
@@ -289,6 +350,70 @@ class AppViewModel @Inject constructor(
     }
 
     fun startSavedRoute(entity: RouteEntity) { viewModelScope.launch { nav.startSavedRoute(entity) } }
+    fun loadSavedRoute(entity: RouteEntity) { viewModelScope.launch { nav.loadSavedRouteForPlanning(entity) } }
+
+    fun saveCurrentRoute(name: String?) {
+        viewModelScope.launch {
+            nav.saveCurrentRoute(name)
+                .onSuccess { toast("Rota guardada: ${it.name ?: it.destinationName ?: "rota"}.") }
+                .onFailure { toast(it.message ?: "Não foi possível guardar a rota.") }
+        }
+    }
+
+    fun importGpx(uri: android.net.Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    container.context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Não foi possível abrir o ficheiro GPX.")
+                }
+            }.mapCatching { xml -> nav.importGpxRoute(xml, uri.lastPathSegment).getOrThrow() }
+                .onSuccess { toast("Rota GPX importada: ${it.name ?: "rota"} (${formatDistance(it.distanceMeters)}).") }
+                .onFailure { toast("Falha ao importar GPX: ${it.message ?: "ficheiro inválido"}") }
+        }
+    }
+
+    fun exportRouteGpx(entity: RouteEntity, uri: android.net.Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val xml = nav.exportSavedRouteGpx(entity).getOrThrow()
+                withContext(Dispatchers.IO) {
+                    container.context.contentResolver.openOutputStream(uri)?.use { out -> out.write(xml.toByteArray(Charsets.UTF_8)) }
+                        ?: error("Não foi possível criar o ficheiro GPX.")
+                }
+            }.onSuccess { toast("Rota exportada em GPX.") }
+                .onFailure { toast("Falha ao exportar GPX: ${it.message}") }
+        }
+    }
+
+    fun addVehicleFromCatalog(entry: VehicleCatalogEntry) {
+        viewModelScope.launch {
+            val id = "catalog-" + entry.id
+            val existing = db.vehicleDao().getById(id)
+            if (existing != null) {
+                selectVehicle(id)
+                toast("Veículo já existente selecionado: ${existing.name}.")
+                return@launch
+            }
+            val now = container.time.nowMillis()
+            val vehicle = VehicleEntity(
+                id = id, name = entry.displayName, make = entry.make, model = entry.model,
+                year = entry.yearFrom, isDefault = true, createdAt = now,
+            )
+            val profileId = "profile-$id"
+            val config = entry.toConfig(profileId, entry.displayName)
+            container.saveVehicle(vehicle, config, "Perfil de catálogo")
+            runCatching { container.activeVehicleConfig() }
+            toast("Veículo adicionado: ${entry.displayName}.")
+        }
+    }
+
+    fun deleteVehicle(vehicle: VehicleEntity) {
+        viewModelScope.launch {
+            val ok = runCatching { container.deleteVehicle(vehicle.id) }.getOrDefault(false)
+            toast(if (ok) "Veículo eliminado." else "Não é possível eliminar o veículo ativo ou predefinido.")
+        }
+    }
 
     fun deleteSavedRoute(entity: RouteEntity) {
         viewModelScope.launch {
