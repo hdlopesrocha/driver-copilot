@@ -643,6 +643,11 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
 - Verified release build, full test suite and emulator smoke check (black HUD, mirrored attribution,
   heading-up chevron, menu button).
 
+### Phase 34 — Release v1.3.4 — COMPLETE
+- Version bumped to 1.3.4 (versionCode 18); release workflow body updated with the v1.3.4 feature
+  summary and README example updated. Signed release APK artifact `RoadCopilot-v1.3.4.apk` /
+  `RoadCopilot-latest.apk` published through the tag-triggered Android Release workflow.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

@@ -119,6 +119,13 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Novidades v1.3.4
+            - Catálogo com 249 modelos desde 2000: automóveis, furgões, camiões (novo tipo Camião) e motociclos.
+            - A rota pode começar na posição GPS atual (recalcula automaticamente se estiver fora da rota); pontos inicial e final editáveis em Rota completa; em modo GPX é calculado o caminho mais curto para juntar ao trilho.
+            - Novo modo **Conduzir**: mapa 3D focado no GPS com símbolo do veículo selecionado e avisos em símbolos (curvas, força da curva, contra-curva, perigos, manobras e limite de velocidade).
+            - Novo modo **Pedestre**: mapa 2D focado no GPS, rotas a pé com perfil FOOT e HUD simbólico minimalista.
+            - Novo modo **HUD**: ecrã preto espelhado horizontalmente para reflexão correta no para-brisas, com estradas, trajeto, velocidade e avisos.
+
             ## Assets
             - `RoadCopilot-${{ github.event.inputs.tag || github.ref_name }}.apk` — versioned release build (`isDebuggable = false`), signed and ready to install directly on Android. Debug APKs are not published.
             - `RoadCopilot-latest.apk` — stable alias of the same release APK for latest-release download links.
