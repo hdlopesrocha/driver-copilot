@@ -45,7 +45,7 @@ the `gh-pages` branch:
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
 - Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
-- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.6.apk`)
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.7.apk`)
 
 ```bash
 cd site
@@ -86,15 +86,18 @@ and can be installed directly on Android.
   is on the route it starts from the nearest point, otherwise the route is recalculated from the GPS
   position to the destination. In `Rota completa` the origin and destination of the planned/loaded
   route can be edited (place search or current GPS for the origin) and the route is recalculated.
-- **Conduzir (drive) mode**: full-screen heading-up 3D map (high pitch/zoom) focused on the live GPS
-  position, with a top-down vehicle marker adapted to the selected vehicle (car, van, truck,
-  motorcycle, bicycle or e-scooter). The centered marker is a procedurally generated low-poly 3D
-  model (box/frustum/cylinder mesh with flat shading and perspective) with distinct models for car,
-  van, truck, motorcycle, bicycle, e-bike and e-scooter. Warnings are condensed into traffic-sign
-  symbols with minimal text: next curve sign with curve-strength segments, smaller next opposite-direction
-  counter-curve sign, upcoming hazard signs (surface, descent, rocks, water, narrow road, railway,
-  pedestrian), next maneuver arrow sign, speed-limit sign and current speed digits. Works during
-  active navigation and as a live GPS follow map without an active route.
+- **Conduzir (drive) mode**: full-screen 3D map (high pitch/zoom) with selectable camera behaviour:
+  **GPS** (locked to live GPS, heading-up), **Norte** (locked to live GPS, north-up) or **Livre**
+  (free pan, pinch zoom, two-finger rotation and two-finger tilt; touching the map in a locked mode
+  automatically unlocks it, and the GPS/Norte buttons re-lock and recentre). The vehicle marker is a
+  procedurally generated low-poly 3D model (box/frustum/cylinder mesh with flat shading and
+  perspective) with distinct models for car, van, truck, motorcycle, bicycle, e-bike and e-scooter;
+  in free mode it stays anchored to the projected GPS position and rotates with the map.
+  Warnings are condensed into traffic-sign symbols with minimal text: next curve sign with
+  curve-strength segments, smaller next opposite-direction counter-curve sign, upcoming hazard
+  signs (surface, descent, rocks, water, narrow road, railway, pedestrian), next maneuver arrow
+  sign, speed-limit sign and current speed digits. Works during active navigation and as a live
+  GPS map without an active route.
 - **Pedestre (walking) mode**: full-screen heading-up 2D map focused on the live GPS position with a
   pedestrian marker, search bar/long-press for walking routes (forced `FOOT` routing profile — OSRM
   `foot` / Valhalla `pedestrian`, 5 km/h fallback speed; the profile is preserved for recalculation),
@@ -104,10 +107,14 @@ and can be installed directly on Android.
   horizontally mirrored so the reflection in the car windshield is readable. A custom Canvas map
   draws the captured OSM corridor roads around the vehicle in subtle grey, a black/grey road bed,
   the remaining route ahead in glowing cyan, the travelled part dimmed, the destination marker and
-  a heading-up vehicle chevron. Shows large current-speed digits, speed-limit disc, curve /
-  counter-curve / hazard / maneuver / GPS warning symbols and remaining distance with minimal text,
-  leaving most of the screen black for low stray light in the reflection. Contains a subtle
-  non-mirrored menu button so the phone remains controllable.
+  the low-poly 3D vehicle/pedestrian marker. Supports the same **GPS** (heading-up), **Norte**
+  (north-up) and **Livre** camera modes: in free mode the mirrored map can be panned, pinch-zoomed
+  and two-finger rotated (gestures auto-unlock from a locked mode; GPS/Norte recentre and re-lock),
+  with the 3D marker following its projected GPS position. Shows large current-speed digits,
+  speed-limit disc, curve / counter-curve / hazard / maneuver / GPS warning symbols and remaining
+  distance with minimal text, leaving most of the screen black for low stray light in the
+  reflection. Contains subtle non-mirrored controls (menu, start/route and camera modes) so the
+  phone remains controllable.
 - **Bicycle mode, GPX and route manager**: select a bicycle, e-bike or e-scooter in the garage or set
   the bicycle routing profile; route planning switches to the bicycle profile, avoids motorways,
   adjusts avoid-unpaved to road vs mountain bikes (offline A* supports bicycle routing; runtime

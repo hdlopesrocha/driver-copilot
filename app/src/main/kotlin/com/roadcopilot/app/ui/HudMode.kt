@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,9 +25,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,7 +39,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,6 +50,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.roadcopilot.app.AppViewModel
 import com.roadcopilot.app.navigation.NearbyRoad
+import com.roadcopilot.geo.GeoMath
 import com.roadcopilot.geo.GeoPoint
 import com.roadcopilot.geo.LocalPoint
 import com.roadcopilot.geo.LocalTangentPlane
@@ -66,6 +72,8 @@ import kotlin.math.sin
 fun HudScreen(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
+    liveMapMode: LiveMapMode = LiveMapMode.GPS_HEADING_UP,
+    onLiveMapModeChange: (LiveMapMode) -> Unit = {},
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
     onStartNavigation: () -> Unit,
@@ -165,6 +173,8 @@ fun HudScreen(
                 destination = navUi.destination ?: route?.geometry?.lastOrNull(),
                 viewRadiusMeters = viewRadius,
                 vehicleKind = vehicleKind,
+                mapMode = liveMapMode,
+                onMapModeChange = onLiveMapModeChange,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -284,8 +294,65 @@ fun HudScreen(
                     }
                 }
             }
+            LiveMapModeButtons(
+                mode = liveMapMode,
+                onModeChange = onLiveMapModeChange,
+                subtle = true,
+            )
         }
     }
+}
+
+private data class HudMapCamera(
+    val center: GeoPoint,
+    val zoom: Float = 1f,
+    val bearingDegrees: Float = 0f,
+    /** Radius kept fixed while the map is free so speed changes do not rescale the user's view. */
+    val baseViewRadiusMeters: Double? = null,
+)
+
+/** Applies pan / pinch zoom / two-finger rotation around the gesture centroid. */
+private fun applyHudMapGesture(
+    base: HudMapCamera,
+    pan: Offset,
+    zoom: Float,
+    rotationDegrees: Float,
+    centroid: Offset,
+    width: Float,
+    height: Float,
+    viewRadiusMeters: Double,
+): HudMapCamera {
+    val centerX = width / 2f
+    val centerY = height * 0.66f
+    val baseScale = (width / (2.0 * viewRadiusMeters)).toFloat() * base.zoom
+    if (baseScale <= 1e-4f) return base
+    val dx = centroid.x - centerX
+    val dy = centroid.y - centerY
+    val h0 = Math.toRadians(base.bearingDegrees.toDouble())
+    val c0 = cos(h0).toFloat()
+    val s0 = sin(h0).toFloat()
+    val vx = (dx * c0 - dy * s0) / baseScale
+    val vy = (-dx * s0 - dy * c0) / baseScale
+    val anchorWorld = LocalTangentPlane(base.center).toGeo(LocalPoint(vx.toDouble(), vy.toDouble()))
+
+    val newBearing = GeoMath.normalizeBearing((base.bearingDegrees - rotationDegrees).toDouble()).toFloat()
+    val zoomFactor = if (zoom.isFinite() && zoom > 0f) zoom else 1f
+    val newZoom = (base.zoom * zoomFactor).coerceIn(0.35f, 4f)
+    val newScale = (width / (2.0 * viewRadiusMeters)).toFloat() * newZoom
+    val h1 = Math.toRadians(newBearing.toDouble())
+    val c1 = cos(h1).toFloat()
+    val s1 = sin(h1).toFloat()
+    val dx2 = dx + pan.x
+    val dy2 = dy + pan.y
+    val vx2 = (dx2 * c1 - dy2 * s1) / newScale
+    val vy2 = (-dx2 * s1 - dy2 * c1) / newScale
+    val newCenter = LocalTangentPlane(anchorWorld).toGeo(LocalPoint(-vx2.toDouble(), -vy2.toDouble()))
+    return HudMapCamera(
+        center = newCenter,
+        zoom = newZoom,
+        bearingDegrees = newBearing,
+        baseViewRadiusMeters = viewRadiusMeters,
+    )
 }
 
 @Composable
@@ -298,19 +365,75 @@ private fun HudMapCanvas(
     destination: GeoPoint?,
     viewRadiusMeters: Double,
     vehicleKind: String,
+    mapMode: LiveMapMode,
+    onMapModeChange: (LiveMapMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.background(Color.Black)) {
+    val lockedCamera = currentPoint?.let {
+        HudMapCamera(
+            center = it,
+            zoom = 1f,
+            bearingDegrees = if (mapMode == LiveMapMode.GPS_NORTH_UP) 0f else headingDegrees,
+        )
+    }
+    var freeCamera by remember { mutableStateOf<HudMapCamera?>(null) }
+    var lastLockedCamera by remember { mutableStateOf<HudMapCamera?>(null) }
+    SideEffect {
+        if (mapMode != LiveMapMode.FREE && lockedCamera != null) {
+            lastLockedCamera = lockedCamera
+        }
+    }
+    LaunchedEffect(mapMode, currentPoint != null) {
+        if (mapMode != LiveMapMode.FREE) {
+            freeCamera = null
+        } else if (freeCamera == null && currentPoint != null) {
+            freeCamera = HudMapCamera(
+                center = currentPoint,
+                zoom = 1f,
+                bearingDegrees = lastLockedCamera?.bearingDegrees ?: headingDegrees,
+                baseViewRadiusMeters = viewRadiusMeters,
+            )
+        }
+    }
+    val latestMode = rememberUpdatedState(mapMode)
+    val latestOnModeChange = rememberUpdatedState(onMapModeChange)
+    val latestLockedCamera = rememberUpdatedState(lockedCamera)
+    val latestViewRadius = rememberUpdatedState(viewRadiusMeters)
+    val gestureModifier = Modifier.pointerInput(Unit) {
+        detectTransformGestures { centroid, pan, zoom, rotation ->
+            val base = freeCamera ?: latestLockedCamera.value ?: return@detectTransformGestures
+            val width = size.width.toFloat()
+            val height = size.height.toFloat()
+            if (width <= 0f || height <= 0f) return@detectTransformGestures
+            freeCamera = applyHudMapGesture(
+                base = base,
+                pan = pan,
+                zoom = zoom,
+                rotationDegrees = rotation,
+                centroid = centroid,
+                width = width,
+                height = height,
+                viewRadiusMeters = base.baseViewRadiusMeters ?: latestViewRadius.value,
+            )
+            if (latestMode.value != LiveMapMode.FREE) {
+                latestOnModeChange.value(LiveMapMode.FREE)
+            }
+        }
+    }
+    val camera = if (mapMode == LiveMapMode.FREE) freeCamera ?: lockedCamera else lockedCamera
+
+    Canvas(modifier = modifier.background(Color.Black).then(gestureModifier)) {
+        val activeCamera = camera ?: return@Canvas
         val width = size.width
         val height = size.height
         val centerX = width / 2f
         val centerY = height * 0.66f
-        val point = currentPoint ?: return@Canvas
-        val scale = (width / (2.0 * viewRadiusMeters)).toFloat()
-        val headingRad = Math.toRadians(headingDegrees.toDouble())
+        val baseRadius = activeCamera.baseViewRadiusMeters ?: viewRadiusMeters
+        val scale = (width / (2.0 * baseRadius)).toFloat() * activeCamera.zoom
+        val headingRad = Math.toRadians(activeCamera.bearingDegrees.toDouble())
         val cosH = cos(headingRad).toFloat()
         val sinH = sin(headingRad).toFloat()
-        val plane = LocalTangentPlane(point)
+        val plane = LocalTangentPlane(activeCamera.center)
 
         fun project(local: LocalPoint): Offset {
             val lx = local.x.toFloat()
@@ -339,7 +462,8 @@ private fun HudMapCanvas(
             return path
         }
 
-        val drawRadius = viewRadiusMeters * 2.4
+        val visibleRadius = baseRadius / activeCamera.zoom
+        val drawRadius = visibleRadius * 2.4
 
         // Surrounding roads from the captured OSM corridor, drawn subtly in grey over black.
         nearbyRoads.forEach { road ->
@@ -419,13 +543,24 @@ private fun HudMapCanvas(
             }
         }
 
-        // Low-poly 3D vehicle/pedestrian marker centered on the current GPS position.
-        val markerSize = 86.dp.toPx()
-        drawOval(
-            color = Color(0x3300E5FF),
-            topLeft = Offset(centerX - markerSize * 0.34f, centerY - markerSize * 0.08f),
-            size = androidx.compose.ui.geometry.Size(markerSize * 0.68f, markerSize * 0.20f),
-        )
-        drawVehicle3D(vehicleKind, Offset(centerX, centerY), markerSize)
+        // Low-poly 3D vehicle/pedestrian marker at the current GPS position.
+        val gpsPoint = currentPoint
+        if (gpsPoint != null) {
+            val markerSize = 86.dp.toPx()
+            val markerOffset = project(plane.toLocal(gpsPoint))
+            if (markerOffset.x >= -markerSize && markerOffset.y >= -markerSize &&
+                markerOffset.x <= width + markerSize && markerOffset.y <= height + markerSize
+            ) {
+                val rotation = headingDegrees - activeCamera.bearingDegrees
+                withTransform({ rotate(degrees = rotation, pivot = markerOffset) }) {
+                    drawOval(
+                        color = Color(0x3300E5FF),
+                        topLeft = Offset(markerOffset.x - markerSize * 0.34f, markerOffset.y - markerSize * 0.08f),
+                        size = androidx.compose.ui.geometry.Size(markerSize * 0.68f, markerSize * 0.20f),
+                    )
+                    drawVehicle3D(vehicleKind, markerOffset, markerSize)
+                }
+            }
+        }
     }
 }

@@ -23,7 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Navigation
+import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -216,8 +218,9 @@ fun DriveHud(
     navUi: NavigationUiState,
     speedState: SpeedState,
     fallbackSpeedKmh: Double?,
-    vehicleKind: String,
     hasLocation: Boolean,
+    liveMapMode: LiveMapMode,
+    onLiveMapModeChange: (LiveMapMode) -> Unit,
     onRequestLocation: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
@@ -234,10 +237,6 @@ fun DriveHud(
     val hasRoute = navUi.route != null || navUi.plannedRoutes.isNotEmpty()
 
     Box(modifier.fillMaxSize()) {
-        Vehicle3DMarker(
-            kind = vehicleKind,
-            modifier = Modifier.align(Alignment.Center).size(124.dp),
-        )
         Column(
             modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -261,6 +260,10 @@ fun DriveHud(
                     Icon(Icons.Outlined.Navigation, contentDescription = "Ativar localização", tint = Color.White)
                 }
             }
+            LiveMapModeButtons(
+                mode = liveMapMode,
+                onModeChange = onLiveMapModeChange,
+            )
         }
 
         if (warnings.nextCurve != null || warnings.hazards.isNotEmpty() || warnings.nextManeuver != null || gpsIssue) {
@@ -307,6 +310,58 @@ fun DriveHud(
 internal fun DriveCircleButton(onClick: () -> Unit, color: Color, content: @Composable () -> Unit) {
     Surface(onClick = onClick, shape = CircleShape, color = color, contentColor = Color.White, shadowElevation = 2.dp) {
         Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) { content() }
+    }
+}
+
+/**
+ * Three live-map camera modes shared by Conduzir and HUD:
+ * GPS heading-up lock, GPS north-up lock, and free pan/zoom/rotate navigation.
+ */
+@Composable
+internal fun LiveMapModeButtons(
+    mode: LiveMapMode,
+    onModeChange: (LiveMapMode) -> Unit,
+    modifier: Modifier = Modifier,
+    subtle: Boolean = false,
+) {
+    val items = listOf(
+        Triple(LiveMapMode.GPS_HEADING_UP, Icons.Outlined.Navigation, "GPS bloqueado — orientação pelo movimento"),
+        Triple(LiveMapMode.GPS_NORTH_UP, Icons.Outlined.Explore, "GPS bloqueado — mapa orientado a norte"),
+        Triple(LiveMapMode.FREE, Icons.Outlined.OpenWith, "Mapa livre — arrastar, rodar e ampliar"),
+    )
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        items.forEach { (itemMode, icon, description) ->
+            val selected = mode == itemMode
+            val background = when {
+                selected && subtle -> Color(0x9900B8D4)
+                selected -> Color(0xCC1565C0)
+                subtle -> Color(0x33000000)
+                else -> DriveDark
+            }
+            val foreground = when {
+                selected -> Color.White
+                subtle -> Color(0xCCFFFFFF)
+                else -> Color.White
+            }
+            Surface(
+                onClick = { onModeChange(itemMode) },
+                shape = CircleShape,
+                color = background,
+                contentColor = foreground,
+                shadowElevation = if (subtle) 0.dp else 2.dp,
+            ) {
+                Box(
+                    modifier = Modifier.size(if (subtle) 40.dp else 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = description, modifier = Modifier.size(if (subtle) 20.dp else 22.dp))
+                }
+            }
+        }
     }
 }
 

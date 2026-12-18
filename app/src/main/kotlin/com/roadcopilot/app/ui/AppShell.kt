@@ -102,6 +102,8 @@ fun RoadCopilotRoot(vm: AppViewModel) {
         var mapIs3D by rememberSaveable { mutableStateOf(false) }
         var mapCompassOrientation by rememberSaveable { mutableStateOf(false) }
         var mapFollowMovement by rememberSaveable { mutableStateOf(true) }
+        // Live map camera mode shared by Conduzir and HUD (GPS heading-up, GPS north-up or free).
+        var liveMapMode by rememberSaveable { mutableStateOf(LiveMapMode.GPS_HEADING_UP) }
         // Never capture the initial default AppSettings value in saveable state: the DataStore flow
         // emits asynchronously, so an accepted notice could otherwise reappear on cold start.
         var safetyNoticeDismissed by rememberSaveable { mutableStateOf(false) }
@@ -210,6 +212,8 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                     AppSection.DRIVE -> DriveScreen(
                         vm = vm,
                         modifier = modifier,
+                        liveMapMode = liveMapMode,
+                        onLiveMapModeChange = { liveMapMode = it },
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
                         onStartNavigation = { vm.startNavigation() },
@@ -224,6 +228,8 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                     AppSection.HUD -> HudScreen(
                         vm = vm,
                         modifier = modifier,
+                        liveMapMode = liveMapMode,
+                        onLiveMapModeChange = { liveMapMode = it },
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
                         onStartNavigation = { vm.startNavigation() },

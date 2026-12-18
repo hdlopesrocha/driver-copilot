@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -53,14 +54,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.IntState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -131,6 +137,13 @@ data class MapCameraPreferences(
     val compassOrientation: Boolean = false,
     val followMovement: Boolean = true,
 )
+
+/** Orientation/follow behaviour for the Conduzir and HUD live maps. */
+enum class LiveMapMode(val label: String) {
+    GPS_HEADING_UP("GPS"),
+    GPS_NORTH_UP("Norte"),
+    FREE("Livre"),
+}
 
 private enum class MapDisplayMode { MAP, ROUTE_OVERVIEW, DRIVE, PEDESTRIAN }
 
@@ -253,6 +266,8 @@ fun RouteOverviewScreen(
 fun DriveScreen(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
+    liveMapMode: LiveMapMode = LiveMapMode.GPS_HEADING_UP,
+    onLiveMapModeChange: (LiveMapMode) -> Unit = {},
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
     onStartNavigation: () -> Unit,
@@ -263,6 +278,8 @@ fun DriveScreen(
         displayMode = MapDisplayMode.DRIVE,
         cameraPreferences = MapCameraPreferences(is3D = true, compassOrientation = false, followMovement = true),
         onCameraPreferencesChange = {},
+        liveMapMode = liveMapMode,
+        onLiveMapModeChange = onLiveMapModeChange,
         onOpenMenu = onOpenMenu,
         onOpenRouteOverview = onOpenRouteOverview,
         onOpenMap = {},
@@ -383,6 +400,8 @@ private fun NavigationMapHost(
     displayMode: MapDisplayMode,
     cameraPreferences: MapCameraPreferences,
     onCameraPreferencesChange: (MapCameraPreferences) -> Unit,
+    liveMapMode: LiveMapMode = LiveMapMode.GPS_HEADING_UP,
+    onLiveMapModeChange: (LiveMapMode) -> Unit = {},
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
     onOpenMap: () -> Unit,
@@ -575,6 +594,10 @@ private fun NavigationMapHost(
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleLoaded by remember { mutableStateOf(false) }
     var mapError by remember { mutableStateOf(false) }
+    val mapMoveTick = remember { mutableIntStateOf(0) }
+    val latestDisplayMode = rememberUpdatedState(displayMode)
+    val latestLiveMapMode = rememberUpdatedState(liveMapMode)
+    val latestOnLiveMapModeChange = rememberUpdatedState(onLiveMapModeChange)
 
     DisposableEffect(lifecycleOwner, mapView) {
         val view = mapView
@@ -622,7 +645,27 @@ private fun NavigationMapHost(
                 runCatching {
                     mapRef = map
                     map.setMinZoomPreference(3.0); map.setMaxZoomPreference(19.0)
-                    runCatching { map.uiSettings.isAttributionEnabled = true; map.uiSettings.isCompassEnabled = true }
+                    runCatching {
+                        map.uiSettings.isAttributionEnabled = true
+                        map.uiSettings.isCompassEnabled = true
+                        map.uiSettings.isScrollGesturesEnabled = true
+                        map.uiSettings.isZoomGesturesEnabled = true
+                        map.uiSettings.isRotateGesturesEnabled = true
+                        map.uiSettings.isTiltGesturesEnabled = true
+                        map.uiSettings.isDoubleTapGesturesEnabled = true
+                        map.uiSettings.isQuickZoomGesturesEnabled = true
+                    }
+                    // Touching the map in Conduzir unlocks it to free navigation; GPS/Norte buttons re-lock.
+                    map.addOnCameraMoveStartedListener { reason ->
+                        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE &&
+                            latestDisplayMode.value == MapDisplayMode.DRIVE &&
+                            latestLiveMapMode.value != LiveMapMode.FREE
+                        ) {
+                            latestOnLiveMapModeChange.value(LiveMapMode.FREE)
+                        }
+                    }
+                    map.addOnCameraMoveListener { mapMoveTick.intValue++ }
+                    map.addOnCameraIdleListener { mapMoveTick.intValue++ }
                     map.addOnMapLongClickListener { latLng ->
                         if (!vm.navUi.value.active) {
                             when (displayMode) {
@@ -772,9 +815,10 @@ private fun NavigationMapHost(
         }
     }
 
-    // Close navigation / drive view: focus the current GPS position, heading-up 3D in "Conduzir".
+    // Close navigation / drive view: focus the current GPS position. "Conduzir" can be locked
+    // heading-up/north-up or unlocked to free pan/zoom/rotate/tilt.
     LaunchedEffect(
-        mapRef, styleLoaded, displayMode, navUi.active, navUi.selectedRouteIndex, selectedRouteForMap,
+        mapRef, styleLoaded, displayMode, liveMapMode, navUi.active, navUi.selectedRouteIndex, selectedRouteForMap,
         navUi.progress?.progressMeters, navUi.vehicleBearingDegrees, navUi.gpsPosition, navUi.gpsBearingDegrees,
         cameraPreferences, compassHeading, driveFix, lastKnownPoint,
     ) {
@@ -782,6 +826,7 @@ private fun NavigationMapHost(
         val pedestrianMode = displayMode == MapDisplayMode.PEDESTRIAN
         if (displayMode != MapDisplayMode.MAP && !driveMode && !pedestrianMode) return@LaunchedEffect
         if (!navUi.active && !driveMode && !pedestrianMode) return@LaunchedEffect
+        if (driveMode && liveMapMode == LiveMapMode.FREE) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = selectedRouteForMap
         val routePoint = if (navUi.active && route != null && route.geometry.size >= 2) {
@@ -792,20 +837,19 @@ private fun NavigationMapHost(
         else if (driveMode || pedestrianMode) driveFix?.point ?: lastKnownPoint
         else null
         target ?: return@LaunchedEffect
-        val bearing = if (driveMode || pedestrianMode) {
-            if (navUi.active) {
-                navUi.gpsBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
-                    ?: navUi.vehicleBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
-                    ?: movementBearing
-            } else {
-                driveFix?.bearingDegrees?.takeIf { it.isFinite() }?.toFloat() ?: 0f
-            }
+        val liveVehicleHeading = if (navUi.active) {
+            navUi.gpsBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+                ?: navUi.vehicleBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+                ?: movementBearing
         } else {
-            when {
-                cameraPreferences.compassOrientation -> compassHeading ?: movementBearing
-                cameraPreferences.followMovement -> movementBearing
-                else -> 0f
-            }
+            driveFix?.bearingDegrees?.takeIf { it.isFinite() }?.toFloat() ?: 0f
+        }
+        val bearing = when {
+            driveMode -> if (liveMapMode == LiveMapMode.GPS_NORTH_UP) 0f else liveVehicleHeading
+            pedestrianMode -> liveVehicleHeading
+            cameraPreferences.compassOrientation -> compassHeading ?: movementBearing
+            cameraPreferences.followMovement -> movementBearing
+            else -> 0f
         }
         val tilt = when {
             driveMode -> 58f
@@ -841,14 +885,40 @@ private fun NavigationMapHost(
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     if (displayMode == MapDisplayMode.DRIVE) {
+        val driveRoute = selectedRouteForMap
+        val activeRoutePoint = if (navUi.active && driveRoute != null && driveRoute.geometry.size >= 2) {
+            runCatching { Polyline.pointAt(driveRoute.geometry, navUi.progress?.progressMeters ?: 0.0) }.getOrNull()
+                ?: driveRoute.geometry.firstOrNull()
+        } else null
+        val driveVehiclePoint = if (navUi.active) {
+            navUi.gpsPosition ?: activeRoutePoint ?: driveFix?.point ?: lastKnownPoint
+        } else {
+            driveFix?.point ?: lastKnownPoint ?: driveRoute?.geometry?.firstOrNull()
+        }
+        val driveVehicleHeading = when {
+            navUi.active -> navUi.gpsBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+                ?: navUi.vehicleBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+                ?: movementBearing
+            driveFix != null -> driveFix?.bearingDegrees?.takeIf { it.isFinite() }?.toFloat() ?: movementBearing
+            else -> movementBearing
+        }
         Box(modifier = modifier.fillMaxSize()) {
             MapCanvas(mapView, mapFailed, Modifier.fillMaxSize())
+            DriveVehicleOverlay(
+                map = mapRef,
+                point = driveVehiclePoint,
+                headingDegrees = driveVehicleHeading,
+                vehicleKind = vehicleIconKind(activeVehicleType),
+                mapMoveTick = mapMoveTick,
+                modifier = Modifier.fillMaxSize(),
+            )
             DriveHud(
                 navUi = navUi,
                 speedState = speedState,
                 fallbackSpeedKmh = liveSpeedKmh,
-                vehicleKind = vehicleIconKind(activeVehicleType),
                 hasLocation = hasLocation,
+                liveMapMode = liveMapMode,
+                onLiveMapModeChange = onLiveMapModeChange,
                 onRequestLocation = {
                     permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                 },
@@ -1363,6 +1433,38 @@ private fun NavigationMapHost(
                 }
             }
             MapAttribution(attribution)
+        }
+    }
+}
+
+@Composable
+private fun DriveVehicleOverlay(
+    map: MapLibreMap?,
+    point: GeoPoint?,
+    headingDegrees: Float,
+    vehicleKind: String,
+    mapMoveTick: IntState,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        if (mapMoveTick.intValue < 0) return@Canvas
+        val markerPx = 124.dp.toPx()
+        val projected = if (map != null && point != null) {
+            runCatching {
+                val screen = map.projection.toScreenLocation(LatLng(point.latitude, point.longitude))
+                Offset(screen.x, screen.y)
+            }.getOrNull()
+        } else null
+        val center = projected ?: Offset(size.width / 2f, size.height / 2f)
+        if (center.x < -markerPx || center.y < -markerPx ||
+            center.x > size.width + markerPx || center.y > size.height + markerPx
+        ) return@Canvas
+        val mapBearing = if (map != null) {
+            runCatching { map.cameraPosition.bearing.toFloat() }.getOrDefault(0f)
+        } else 0f
+        val rotation = if (projected != null) headingDegrees - mapBearing else 0f
+        withTransform({ rotate(degrees = rotation, pivot = center) }) {
+            drawVehicle3D(vehicleKind, center, markerPx)
         }
     }
 }

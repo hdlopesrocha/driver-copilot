@@ -119,6 +119,11 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Novidades v1.3.7
+            - Conduzir e HUD: orientação e bloqueio do mapa configuráveis entre **GPS** (bloqueado no GPS, orientado pelo movimento), **Norte** (bloqueado no GPS, orientado a norte) e **Livre** (arrastar, ampliar, rodar; em Conduzir também inclinar com dois dedos).
+            - Tocar/arrastar no mapa num modo bloqueado passa automaticamente para **Livre**; os botões GPS/Norte voltam a fixar e recentrar no veículo. O marcador 3D fica ancorado à posição GPS projetada e roda com o mapa.
+            - O HUD preto espelhado suporta os mesmos modos e gestos de navegação livre no mapa (pan, zoom com pinça e rotação com dois dedos), mantendo os controlos não-espelhados para operar o telemóvel.
+
             ## Novidades v1.3.6
             - Marcador do veículo em 3D low-poly gerado proceduralmente (malhas de caixas/frustums/cilindros com sombreamento plano e perspetiva): modelos distintos para automóvel, furgão, camião, mota, bicicleta, bicicleta elétrica, trotinete e peão.
             - O modelo 3D aparece centrado na posição GPS no modo Conduzir, no HUD preto espelhado e no modo Pedestre (figura 3D low-poly).

@@ -671,6 +671,20 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   vehicle or pedestrian for FOOT routes) and in Pedestre. Verified emulator screenshots for both
   Conduzir and HUD; release build/tests pass. Version bumped to 1.3.6 (versionCode 20).
 
+### Phase 37 — Map orientation modes and free navigation in Conduzir/HUD — v1.3.7
+- Added `LiveMapMode` (`GPS_HEADING_UP`, `GPS_NORTH_UP`, `FREE`) shared between Conduzir and HUD,
+  with three camera buttons in both modes. GPS locks and recentres heading-up, Norte locks and
+  recentres north-up, Livre leaves the map completely free to pan/zoom/rotate (Conduzir also
+  supports two-finger tilt and exposes all MapLibre gestures).
+- Any map gesture in Conduzir (via `OnCameraMoveStartedListener.REASON_API_GESTURE`) or HUD
+  auto-switches to Livre; GPS/Norte re-lock. The MapLibre vehicle marker uses the projected GPS
+  screen position (with camera-move tracking) so it moves/rotates correctly when the map is free.
+- The custom mirrored HUD Canvas now has an independent free camera (center, zoom, bearing, fixed
+  base radius so speed changes do not rescale the view) with pan/pinch-zoom/two-finger-rotate
+  gestures and centroid-anchored transforms; the 3D vehicle marker is drawn at the projected GPS
+  position. Verified on emulator in both Conduzir and HUD (GPS, Norte, swipe auto-unlock/Livre,
+  route/roads free pan, GPS relock); release build/tests pass. Version bumped to 1.3.7 (versionCode 21).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).
