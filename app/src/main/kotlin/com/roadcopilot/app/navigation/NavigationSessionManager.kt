@@ -273,26 +273,31 @@ class NavigationSessionManager @Inject constructor(
         else -> OsrmRoutingProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
     }
 
-    private fun routeOptions(settings: AppSettings, vehicle: VehicleConfig): RoutePlanOptions = RoutePlanPolicy.normalize(
-        RoutePlanOptions(
-            strategy = RouteStrategy.fromKey(settings.routeStrategy).let { raw ->
-                val requestedProfile = RoutingProfile.fromKey(settings.routingProfile)
-                if (raw in RoutePlanPolicy.supportedStrategies(requestedProfile, vehicle)) raw else RouteStrategy.BALANCED
-            },
-            profile = RoutingProfile.fromKey(settings.routingProfile),
-            avoidTolls = settings.avoidTolls,
-            avoidHighways = settings.avoidHighways,
-            avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
-            rallyMode = settings.rallyMode,
-            cargoLoadKg = settings.vehicleCargoKg,
-        ),
-        vehicle,
-    )
+    private fun routeOptions(
+        settings: AppSettings, vehicle: VehicleConfig, profileOverride: RoutingProfile? = null,
+    ): RoutePlanOptions {
+        val requestedProfile = profileOverride ?: RoutingProfile.fromKey(settings.routingProfile)
+        return RoutePlanPolicy.normalize(
+            RoutePlanOptions(
+                strategy = RouteStrategy.fromKey(settings.routeStrategy).let { raw ->
+                    if (raw in RoutePlanPolicy.supportedStrategies(requestedProfile, vehicle)) raw else RouteStrategy.BALANCED
+                },
+                profile = requestedProfile,
+                avoidTolls = settings.avoidTolls,
+                avoidHighways = settings.avoidHighways,
+                avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
+                rallyMode = settings.rallyMode,
+                cargoLoadKg = settings.vehicleCargoKg,
+            ),
+            vehicle,
+        )
+    }
 
     private fun routeRequest(
         origin: GeoPoint, destination: GeoPoint, settings: AppSettings, language: String, vehicle: VehicleConfig,
+        profileOverride: RoutingProfile? = null,
     ): RouteRequest {
-        val options = routeOptions(settings, vehicle)
+        val options = routeOptions(settings, vehicle, profileOverride)
         return RouteRequest(
             origin = origin, destination = destination, profile = options.profile,
             avoidTolls = options.avoidTolls, avoidHighways = options.avoidHighways,
@@ -301,9 +306,11 @@ class NavigationSessionManager @Inject constructor(
         )
     }
 
-    private fun requestStrategy(settings: AppSettings, vehicle: VehicleConfig): RouteStrategy {
+    private fun requestStrategy(
+        settings: AppSettings, vehicle: VehicleConfig, profileOverride: RoutingProfile? = null,
+    ): RouteStrategy {
         val strategy = RouteStrategy.fromKey(settings.routeStrategy)
-        val supported = RoutePlanPolicy.supportedStrategies(RoutingProfile.fromKey(settings.routingProfile), vehicle)
+        val supported = RoutePlanPolicy.supportedStrategies(profileOverride ?: RoutingProfile.fromKey(settings.routingProfile), vehicle)
         return if (strategy in supported) strategy else RouteStrategy.BALANCED
     }
 
@@ -336,11 +343,12 @@ class NavigationSessionManager @Inject constructor(
     private suspend fun calculateRoutes(
         origin: GeoPoint, destination: GeoPoint, settings: AppSettings, allowSnapshotCorridor: Boolean = false,
         vehicleOverride: VehicleConfig? = null, corridorOverride: OsmCorridor? = null,
+        profileOverride: RoutingProfile? = null,
     ): Triple<RouteResponse, Boolean, String?> {
         val online = settings.onlineServicesEnabled && isNetworkAvailable()
         val language = container.activePolicy.language
         val vehicle = vehicleOverride ?: runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
-        val request = routeRequest(origin, destination, settings, language, vehicle)
+        val request = routeRequest(origin, destination, settings, language, vehicle, profileOverride)
         val providerGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
         val corridorFallbackAvailable = allowSnapshotCorridor && (activeCorridor != null || corridorOverride != null)
         val offlineGraphAvailable = providerGraphAvailable || corridorFallbackAvailable
@@ -352,7 +360,7 @@ class NavigationSessionManager @Inject constructor(
         }
         val rallyNotice = if (request.rallyMode) " Rally mode: caminhos de terra preferidos." else ""
         val rallyOnlineNotice = if (request.rallyMode) "Rally mode: o fornecedor online não garante preferência por caminhos de terra; descarregue mapas offline com trilhos." else null
-        val strategyNotice = when (requestStrategy(settings, vehicle)) {
+        val strategyNotice = when (requestStrategy(settings, vehicle, profileOverride)) {
             RouteStrategy.SHORTEST_DISTANCE -> " Tipo de rota: mais curta."
             RouteStrategy.LOWEST_ELEVATION -> " Tipo de rota: menor acumulado de elevação."
             RouteStrategy.ROAD -> " Tipo de rota: estrada (preferir pavimentado)."
@@ -445,6 +453,7 @@ class NavigationSessionManager @Inject constructor(
         allowSnapshotCorridor: Boolean,
         corridorOverride: OsmCorridor?,
         language: String,
+        profileOverride: RoutingProfile? = null,
     ): Triple<Route, Boolean, String?> {
         val total = Polyline.lengthMeters(trailRoute.geometry)
         if (total < 1.0) error("O trilho GPX é demasiado curto.")
@@ -459,9 +468,10 @@ class NavigationSessionManager @Inject constructor(
             val trimmed = GpxJoinPlanner.trimRouteToStart(trailRoute, join.alongMeters, language)
             return Triple(trimmed, true, "Início no trilho GPX na posição atual.")
         }
+        val effectiveProfileOverride = profileOverride ?: trailRoute.profile.takeIf { it == RoutingProfile.FOOT }
         val (response, offlineUsed, rawNotice) = calculateRoutes(
             origin, snapPoint, settings, allowSnapshotCorridor = allowSnapshotCorridor,
-            corridorOverride = corridorOverride,
+            corridorOverride = corridorOverride, profileOverride = effectiveProfileOverride,
         )
         val connector = shortestRoute(response)
         val joined = GpxJoinPlanner.joinWithConnector(trailRoute, connector, join.alongMeters, language)
@@ -509,7 +519,8 @@ class NavigationSessionManager @Inject constructor(
                 )
             }
             val (response, offlineUsed, rawNotice) = calculateRoutes(
-                gps, destination, settings, allowSnapshotCorridor = savedCorridor != null, corridorOverride = savedCorridor,
+                gps, destination, settings, allowSnapshotCorridor = savedCorridor != null,
+                corridorOverride = savedCorridor, profileOverride = route.profile.takeIf { it == RoutingProfile.FOOT },
             )
             val notice = listOfNotNull("Rota recalculada a partir da posição atual do GPS.", rawNotice?.takeIf { it.isNotBlank() })
                 .joinToString(" ")
@@ -534,6 +545,7 @@ class NavigationSessionManager @Inject constructor(
         origin: GeoPoint,
         originName: String,
         destinationName: String,
+        profileOverride: RoutingProfile? = null,
     ) {
         if (_ui.value.active || _ui.value.planning) return
         val trailEnd = trailRoute.geometry.lastOrNull() ?: return
@@ -549,7 +561,7 @@ class NavigationSessionManager @Inject constructor(
             val settings = container.settingsRepository.current()
             buildGpxJoinRoute(
                 trailRoute, origin, settings, allowSnapshotCorridor = false,
-                corridorOverride = null, language = language,
+                corridorOverride = null, language = language, profileOverride = profileOverride,
             )
         }.onSuccess { (route, offlineUsed, notice) ->
             plannedGpxTrail = trailRoute
@@ -571,6 +583,7 @@ class NavigationSessionManager @Inject constructor(
         name: String,
         originOverride: GeoPoint? = null,
         originNameOverride: String? = null,
+        profileOverride: RoutingProfile? = null,
     ) {
         if (_ui.value.active) return
         val origin = originOverride ?: currentOrigin() ?: run {
@@ -590,14 +603,18 @@ class NavigationSessionManager @Inject constructor(
         runCatching {
             val settings = container.settingsRepository.current()
             val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
-            val effectiveProfile = RoutePlanPolicy.effectiveProfile(vehicle, RoutingProfile.fromKey(settings.routingProfile))
-            rallyModeActive = settings.rallyMode && effectiveProfile != RoutingProfile.BICYCLE
-            val result = calculateRoutes(origin, destination, settings, vehicleOverride = vehicle)
+            val effectiveProfile = RoutePlanPolicy.effectiveProfile(
+                vehicle, profileOverride ?: RoutingProfile.fromKey(settings.routingProfile),
+            )
+            rallyModeActive = settings.rallyMode && effectiveProfile == RoutingProfile.CAR
+            val result = calculateRoutes(
+                origin, destination, settings, vehicleOverride = vehicle, profileOverride = profileOverride,
+            )
             Triple(result, settings, vehicle)
         }.onSuccess { (triple, settings, vehicle) ->
             val (response, offlineUsed, notice) = triple
             val routes = listOf(response.primary) + response.alternatives
-            val ranking = if (rallyModeActive) null else computeRouteRanking(routes, settings, vehicle)
+            val ranking = if (rallyModeActive) null else computeRouteRanking(routes, settings, vehicle, profileOverride)
             val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()?.takeIf { it in routes.indices } ?: 0
             _ui.update {
                 it.copy(
@@ -620,10 +637,13 @@ class NavigationSessionManager @Inject constructor(
         val name = ui.destinationName ?: "Destino"
         val origin = ui.origin ?: currentRoute?.geometry?.firstOrNull()
         val trail = plannedGpxTrail ?: if (currentRoute?.providerId == "gpx") currentRoute else null
+        val footOverride = currentRoute?.profile?.takeIf { it == RoutingProfile.FOOT }
         if (trail != null && origin != null && GeoMath.haversineMeters(dest, trail.geometry.last()) <= 1.0) {
-            scope.launch { planGpxRouteFromTrail(trail, origin, ui.originName ?: "Posição atual", name) }
+            scope.launch { planGpxRouteFromTrail(trail, origin, ui.originName ?: "Posição atual", name, footOverride) }
         } else {
-            scope.launch { planRoute(dest, name, originOverride = origin, originNameOverride = ui.originName) }
+            scope.launch {
+                planRoute(dest, name, originOverride = origin, originNameOverride = ui.originName, profileOverride = footOverride)
+            }
         }
     }
 
@@ -647,10 +667,13 @@ class NavigationSessionManager @Inject constructor(
         val newDestName = destinationName?.takeIf { it.isNotBlank() } ?: (ui.destinationName ?: "Destino")
         val destChanged = GeoMath.haversineMeters(newDest, currentDest) > 1.0
         val trail = plannedGpxTrail ?: if (currentRoute?.providerId == "gpx") currentRoute else null
+        val footOverride = currentRoute?.profile?.takeIf { it == RoutingProfile.FOOT }
         if (trail != null && !destChanged) {
-            scope.launch { planGpxRouteFromTrail(trail, newOrigin, newOriginName, newDestName) }
+            scope.launch { planGpxRouteFromTrail(trail, newOrigin, newOriginName, newDestName, footOverride) }
         } else {
-            scope.launch { planRoute(newDest, newDestName, originOverride = newOrigin, originNameOverride = newOriginName) }
+            scope.launch {
+                planRoute(newDest, newDestName, originOverride = newOrigin, originNameOverride = newOriginName, profileOverride = footOverride)
+            }
         }
     }
 
@@ -665,13 +688,16 @@ class NavigationSessionManager @Inject constructor(
     }
 
     /** Scores route alternatives locally (geometry, curve/hazard analysis, weather, memory, learned fuel). */
-    private suspend fun computeRouteRanking(routes: List<Route>, settings: AppSettings? = null, vehicleOverride: VehicleConfig? = null): RouteRanking? {
+    private suspend fun computeRouteRanking(
+        routes: List<Route>, settings: AppSettings? = null, vehicleOverride: VehicleConfig? = null,
+        profileOverride: RoutingProfile? = null,
+    ): RouteRanking? {
         if (routes.isEmpty()) return null
         return runCatching {
             val profile = container.profileEngine.active.value
             val settingsNow = settings ?: container.settingsRepository.current()
             val vehicle = vehicleOverride ?: runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
-            val strategy = requestStrategy(settingsNow, vehicle)
+            val strategy = requestStrategy(settingsNow, vehicle, profileOverride)
             val now = container.time.nowMillis()
             val weather = container.intelligence.latestWeatherBundle
             val advice = container.intelligence.driverAdvice(container.activeVehicleId, profile.profileId, profile, vehicle)
@@ -1613,7 +1639,10 @@ class NavigationSessionManager @Inject constructor(
                 offlineUsed = joined.second
                 notice = joined.third
             } else {
-                val (response, usedOffline, rawNotice) = calculateRoutes(origin, dest, settings, allowSnapshotCorridor = true)
+                val (response, usedOffline, rawNotice) = calculateRoutes(
+                    origin, dest, settings, allowSnapshotCorridor = true,
+                    profileOverride = activeRoute?.profile?.takeIf { it == RoutingProfile.FOOT },
+                )
                 route = response.primary
                 offlineUsed = usedOffline
                 notice = rawNotice

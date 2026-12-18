@@ -50,6 +50,18 @@ class RouteFeaturesTest {
     }
 
     @Test
+    fun footRoutingProfileIsRespectedForAllVehiclesAndHasWalkingSpeed() {
+        val roadBike = VehicleCatalog.byId("trek-domane-al2")!!.toConfig("p-road")
+        val options = RoutePlanPolicy.normalize(
+            RoutePlanOptions(profile = RoutingProfile.FOOT, strategy = RouteStrategy.BALANCED, rallyMode = true),
+            roadBike,
+        )
+        assertEquals(RoutingProfile.FOOT, options.profile)
+        assertFalse(options.rallyMode)
+        assertEquals(5.0, RoutePlanPolicy.averageSpeedKmh(RoutingProfile.FOOT, roadBike), 1e-9)
+    }
+
+    @Test
     fun maneuverInstructionsAreLocalizedForRequestedEuropeanLanguages() {
         assertEquals("Tournez à droite sur Rue A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.RIGHT, "Rue A", language = "fr-FR"))
         assertEquals("Gire a la izquierda en Calle A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.LEFT, "Calle A", language = "es-ES"))

@@ -39,6 +39,7 @@ data class RoutePlanOptions(
  */
 object RoutePlanPolicy {
     fun effectiveProfile(vehicle: VehicleConfig?, requestedProfile: RoutingProfile): RoutingProfile {
+        if (requestedProfile == RoutingProfile.FOOT) return RoutingProfile.FOOT
         if (vehicle?.isCycleLike == true) return RoutingProfile.BICYCLE
         return requestedProfile
     }
@@ -59,7 +60,7 @@ object RoutePlanPolicy {
             }
             avoidHighways = true
         }
-        val rally = if (bicycle) false else options.rallyMode
+        val rally = if (bicycle || profile == RoutingProfile.FOOT) false else options.rallyMode
         return RoutePlanOptions(
             strategy = strategy,
             profile = profile,

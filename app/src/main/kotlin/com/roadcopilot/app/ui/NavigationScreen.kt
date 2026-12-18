@@ -132,7 +132,7 @@ data class MapCameraPreferences(
     val followMovement: Boolean = true,
 )
 
-private enum class MapDisplayMode { MAP, ROUTE_OVERVIEW, DRIVE }
+private enum class MapDisplayMode { MAP, ROUTE_OVERVIEW, DRIVE, PEDESTRIAN }
 
 private fun installOverlayLayers(style: Style) {
     val empty = FeatureCollection.fromFeatures(emptyArray<Feature>())
@@ -185,7 +185,7 @@ private fun installOverlayLayers(style: Style) {
             ),
         )
     }
-    listOf("car", "van", "truck", "motorcycle", "bicycle", "ebike", "escooter").forEach { kind ->
+    listOf("car", "van", "truck", "motorcycle", "bicycle", "ebike", "escooter", "pedestrian").forEach { kind ->
         runCatching { style.addImage("rc-vehicle-$kind", createVehicleMarkerBitmap(kind)) }
             .onFailure { Log.e("RoadCopilot", "Falha ao adicionar ícone de veículo $kind", it) }
     }
@@ -265,6 +265,27 @@ fun DriveScreen(
         onOpenMenu = onOpenMenu,
         onOpenRouteOverview = onOpenRouteOverview,
         onOpenMap = {},
+    )
+}
+
+@Composable
+fun PedestrianScreen(
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    onOpenMenu: () -> Unit,
+    onOpenRouteOverview: () -> Unit,
+    onStartNavigation: () -> Unit,
+) {
+    NavigationMapHost(
+        vm = vm,
+        modifier = modifier,
+        displayMode = MapDisplayMode.PEDESTRIAN,
+        cameraPreferences = MapCameraPreferences(is3D = false, compassOrientation = false, followMovement = true),
+        onCameraPreferencesChange = {},
+        onOpenMenu = onOpenMenu,
+        onOpenRouteOverview = onOpenRouteOverview,
+        onOpenMap = {},
+        onStartNavigation = onStartNavigation,
     )
 }
 
@@ -363,6 +384,7 @@ private fun NavigationMapHost(
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
     onOpenMap: () -> Unit,
+    onStartNavigation: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -383,7 +405,9 @@ private fun NavigationMapHost(
             runCatching { VehicleType.valueOf(p.vehicleType) }.getOrNull()
         } ?: VehicleType.CAR
     }
-    val vehicleSymbolImage = remember(activeVehicleType) { vehicleIconImageName(activeVehicleType) }
+    val vehicleSymbolImage = remember(activeVehicleType, displayMode) {
+        if (displayMode == MapDisplayMode.PEDESTRIAN) "rc-vehicle-pedestrian" else vehicleIconImageName(activeVehicleType)
+    }
     var driveFix by remember { mutableStateOf<LocationFix?>(null) }
 
     val lastKnownPoint = remember(offlineRegions) {
@@ -438,9 +462,9 @@ private fun NavigationMapHost(
         }
     }
 
-    // In "Conduzir" mode without active navigation, follow the live GPS position with the map.
+    // In "Conduzir"/"Pedestre" mode without active navigation, follow the live GPS position.
     LaunchedEffect(displayMode, navUi.active, settings.developerMode, settings.simulationEnabled) {
-        if (displayMode != MapDisplayMode.DRIVE || navUi.active) return@LaunchedEffect
+        if ((displayMode != MapDisplayMode.DRIVE && displayMode != MapDisplayMode.PEDESTRIAN) || navUi.active) return@LaunchedEffect
         if (settings.developerMode && settings.simulationEnabled) return@LaunchedEffect
         runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { driveFix = it }
         val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -580,12 +604,19 @@ private fun NavigationMapHost(
                     map.setMinZoomPreference(3.0); map.setMaxZoomPreference(19.0)
                     runCatching { map.uiSettings.isAttributionEnabled = true; map.uiSettings.isCompassEnabled = true }
                     map.addOnMapLongClickListener { latLng ->
-                        if (!vm.navUi.value.active && displayMode != MapDisplayMode.DRIVE) {
-                            vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
-                            if (displayMode == MapDisplayMode.MAP) {
-                                searchExpanded = false
-                                vm.clearSearch()
-                                onOpenRouteOverview()
+                        if (!vm.navUi.value.active) {
+                            when (displayMode) {
+                                MapDisplayMode.PEDESTRIAN -> {
+                                    vm.planPedestrianRouteToPoint(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
+                                    searchExpanded = false
+                                }
+                                MapDisplayMode.MAP -> {
+                                    vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
+                                    searchExpanded = false
+                                    vm.clearSearch()
+                                    onOpenRouteOverview()
+                                }
+                                else -> {}
                             }
                         }
                         true
@@ -675,12 +706,12 @@ private fun NavigationMapHost(
                 navUi.active -> navUi.gpsPosition
                     ?: activeRoute?.let { Polyline.pointAt(it.geometry, navUi.progress?.progressMeters ?: 0.0) }
                     ?: driveFix?.point ?: lastKnownPoint
-                displayMode == MapDisplayMode.DRIVE -> driveFix?.point ?: lastKnownPoint
+                displayMode == MapDisplayMode.DRIVE || displayMode == MapDisplayMode.PEDESTRIAN -> driveFix?.point ?: lastKnownPoint
                 else -> null
             }
             val vehicleBearing = when {
                 navUi.active -> navUi.vehicleBearingDegrees?.takeIf { it.isFinite() } ?: movementBearing.toDouble()
-                displayMode == MapDisplayMode.DRIVE -> driveFix?.bearingDegrees?.takeIf { it.isFinite() } ?: 0.0
+                displayMode == MapDisplayMode.DRIVE || displayMode == MapDisplayMode.PEDESTRIAN -> driveFix?.bearingDegrees?.takeIf { it.isFinite() } ?: 0.0
                 else -> movementBearing.toDouble()
             }
             val vehicleFeature = vehiclePoint?.let { point ->
@@ -693,14 +724,14 @@ private fun NavigationMapHost(
                 if (vehicleFeature != null) FeatureCollection.fromFeatures(arrayOf(vehicleFeature))
                 else FeatureCollection.fromFeatures(emptyArray<Feature>()),
             )
-            val isDrive = displayMode == MapDisplayMode.DRIVE
+            val isSymbolMode = displayMode == MapDisplayMode.DRIVE || displayMode == MapDisplayMode.PEDESTRIAN
             val symbolLayer = style.getLayerAs<SymbolLayer>("rc-vehicle-symbol")
             symbolLayer?.setProperties(
-                PropertyFactory.visibility(if (isDrive) "visible" else "none"),
+                PropertyFactory.visibility(if (isSymbolMode) "visible" else "none"),
                 PropertyFactory.iconImage(vehicleSymbolImage),
             )
             style.getLayerAs<CircleLayer>("rc-vehicle-dot")?.setProperties(
-                PropertyFactory.visibility(if (isDrive) "none" else "visible"),
+                PropertyFactory.visibility(if (isSymbolMode) "none" else "visible"),
             )
         }
     }
@@ -710,6 +741,7 @@ private fun NavigationMapHost(
         if (!styleLoaded) return@LaunchedEffect
         val showFullRoute = displayMode == MapDisplayMode.ROUTE_OVERVIEW ||
             (displayMode == MapDisplayMode.MAP && !navUi.active && hasRouteForMap)
+        // In drive/pedestrian modes the camera always follows the live GPS position instead.
         if (!showFullRoute) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex) ?: return@LaunchedEffect
@@ -728,8 +760,9 @@ private fun NavigationMapHost(
         cameraPreferences, compassHeading, driveFix, lastKnownPoint,
     ) {
         val driveMode = displayMode == MapDisplayMode.DRIVE
-        if (displayMode != MapDisplayMode.MAP && !driveMode) return@LaunchedEffect
-        if (!navUi.active && !driveMode) return@LaunchedEffect
+        val pedestrianMode = displayMode == MapDisplayMode.PEDESTRIAN
+        if (displayMode != MapDisplayMode.MAP && !driveMode && !pedestrianMode) return@LaunchedEffect
+        if (!navUi.active && !driveMode && !pedestrianMode) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = selectedRouteForMap
         val routePoint = if (navUi.active && route != null && route.geometry.size >= 2) {
@@ -737,10 +770,10 @@ private fun NavigationMapHost(
                 ?: route.geometry.firstOrNull()
         } else null
         val target = if (navUi.active) navUi.gpsPosition ?: routePoint ?: driveFix?.point ?: lastKnownPoint
-        else if (driveMode) driveFix?.point ?: lastKnownPoint
+        else if (driveMode || pedestrianMode) driveFix?.point ?: lastKnownPoint
         else null
         target ?: return@LaunchedEffect
-        val bearing = if (driveMode) {
+        val bearing = if (driveMode || pedestrianMode) {
             if (navUi.active) {
                 navUi.gpsBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
                     ?: navUi.vehicleBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
@@ -755,8 +788,18 @@ private fun NavigationMapHost(
                 else -> 0f
             }
         }
-        val tilt = if (driveMode) 58f else if (cameraPreferences.is3D) 50f else 0f
-        val zoom = if (driveMode) 18.2 else if (cameraPreferences.is3D) 16.8 else 17.4
+        val tilt = when {
+            driveMode -> 58f
+            pedestrianMode -> 0f
+            cameraPreferences.is3D -> 50f
+            else -> 0f
+        }
+        val zoom = when {
+            driveMode -> 18.2
+            pedestrianMode -> 18.6
+            cameraPreferences.is3D -> 16.8
+            else -> 17.4
+        }
         runCatching {
             val position = CameraPosition.Builder()
                 .target(LatLng(target.latitude, target.longitude))
@@ -792,6 +835,130 @@ private fun NavigationMapHost(
                 onOpenRouteOverview = onOpenRouteOverview,
                 modifier = Modifier.fillMaxSize(),
             )
+            MapAttribution(attribution, Modifier.align(Alignment.BottomStart).padding(6.dp))
+        }
+        return
+    }
+
+    if (displayMode == MapDisplayMode.PEDESTRIAN) {
+        Box(modifier = modifier.fillMaxSize()) {
+            MapCanvas(mapView, mapFailed, Modifier.fillMaxSize())
+            PedestrianHud(
+                navUi = navUi,
+                hasLocation = hasLocation,
+                onRequestLocation = {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                },
+                onOpenMenu = onOpenMenu,
+                onOpenRouteOverview = onOpenRouteOverview,
+                onStartNavigation = onStartNavigation,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (!navUi.active && MapOverlayElements.SEARCH in overlayKeys) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(top = 64.dp, start = 10.dp, end = 10.dp),
+                ) {
+                    if (searchExpanded) {
+                        MapSearchField(
+                            vm = vm,
+                            query = query,
+                            onQueryChange = { query = it },
+                            searching = searching,
+                            onCollapse = {
+                                searchExpanded = false
+                                query = ""
+                                vm.clearSearch()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Surface(
+                            onClick = { searchExpanded = true },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shadowElevation = 2.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("Pesquisar", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+                if (searchExpanded && searchResults.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .statusBarsPadding()
+                            .padding(top = 124.dp, start = 10.dp, end = 10.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                    ) {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            searchResults.forEach { place ->
+                                TextButton(
+                                    onClick = {
+                                        query = ""
+                                        searchExpanded = false
+                                        vm.clearSearch()
+                                        vm.planPedestrianRoute(place)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        place.displayName.take(110),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (navUi.planning) {
+                MapHudChip(
+                    "A calcular a rota a pé…",
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 62.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            navUi.error?.let { error ->
+                MapHudSurface(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 62.dp, start = 12.dp, end = 12.dp)
+                        .fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { vm.nav.clearError() }) { Text("Fechar") }
+                    }
+                }
+            }
             MapAttribution(attribution, Modifier.align(Alignment.BottomStart).padding(6.dp))
         }
         return
@@ -1250,7 +1417,7 @@ private fun RouteOverviewContent(
     val activeVehicleEntity = vehicles.firstOrNull { it.id == settings.activeVehicleId } ?: vehicles.firstOrNull()
     val activeVehicleConfig = allVehicleProfiles.firstOrNull { it.vehicleId == settings.activeVehicleId }
         ?.let { profile -> vm.container.run { profile.toConfig() } } ?: VehicleConfig.defaultPetrolManual()
-    val requestedProfile = RoutingProfile.fromKey(settings.routingProfile)
+    val requestedProfile = route?.profile ?: RoutingProfile.fromKey(settings.routingProfile)
     val supportedStrategies = RoutePlanPolicy.supportedStrategies(requestedProfile, activeVehicleConfig)
     val selectedStrategy = RouteStrategy.fromKey(settings.routeStrategy).takeIf { it in supportedStrategies } ?: RouteStrategy.BALANCED
     val normalizedOptions = RoutePlanPolicy.normalize(

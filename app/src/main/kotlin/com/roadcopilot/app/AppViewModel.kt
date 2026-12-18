@@ -41,6 +41,7 @@ import com.roadcopilot.offlinemaps.RegionPlan
 import com.roadcopilot.profile.ProfileConfiguration
 import com.roadcopilot.profile.ProfileType
 import com.roadcopilot.profile.DrivingProfile
+import com.roadcopilot.routing.RoutingProfile
 import com.roadcopilot.profile.DrivingProfiles
 import com.roadcopilot.profile.BuiltInProfiles
 import com.roadcopilot.settings.AppSettings
@@ -202,6 +203,21 @@ class AppViewModel @Inject constructor(
 
     fun planRouteToCurrentMapCenter(point: com.roadcopilot.geo.GeoPoint, name: String = "Destino selecionado") {
         viewModelScope.launch { nav.planRoute(point, name) }
+    }
+
+    fun planPedestrianRoute(place: Place) {
+        viewModelScope.launch {
+            _searchResults.value = emptyList()
+            nav.planRoute(
+                place.point,
+                place.displayName.substringBefore(",").ifBlank { place.displayName },
+                profileOverride = RoutingProfile.FOOT,
+            )
+        }
+    }
+
+    fun planPedestrianRouteToPoint(point: com.roadcopilot.geo.GeoPoint, name: String = "Destino selecionado") {
+        viewModelScope.launch { nav.planRoute(point, name, profileOverride = RoutingProfile.FOOT) }
     }
 
     fun planRouteFromTo(

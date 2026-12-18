@@ -120,6 +120,22 @@ internal fun createVehicleMarkerBitmap(kind: String): Bitmap {
         canvas.drawCircle(x, y, 3.2f, fill)
     }
     when (kind) {
+        "pedestrian" -> {
+            fill.color = AndroidColor.parseColor("#0EA5E9")
+            canvas.drawCircle(48f, 48f, 41f, fill)
+            stroke.color = white
+            stroke.strokeWidth = 5f
+            canvas.drawCircle(48f, 48f, 41f, stroke)
+            fill.color = white
+            canvas.drawCircle(48f, 30f, 7f, fill)
+            stroke.color = white
+            stroke.strokeWidth = 6f
+            canvas.drawLine(48f, 39f, 48f, 58f, stroke)
+            canvas.drawLine(48f, 45f, 36f, 51f, stroke)
+            canvas.drawLine(48f, 45f, 60f, 49f, stroke)
+            canvas.drawLine(48f, 58f, 40f, 73f, stroke)
+            canvas.drawLine(48f, 58f, 57f, 72f, stroke)
+        }
         "truck" -> {
             body(RectF(19f, 42f, 77f, 89f), 6f, AndroidColor.parseColor("#E0A100"))
             stroke.color = white
@@ -274,7 +290,7 @@ fun DriveHud(
 }
 
 @Composable
-private fun DriveCircleButton(onClick: () -> Unit, color: Color, content: @Composable () -> Unit) {
+internal fun DriveCircleButton(onClick: () -> Unit, color: Color, content: @Composable () -> Unit) {
     Surface(onClick = onClick, shape = CircleShape, color = color, contentColor = Color.White, shadowElevation = 2.dp) {
         Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) { content() }
     }
@@ -374,7 +390,7 @@ private fun CurveStrengthPips(strength: Int, category: CurveCategory, width: Dp)
 }
 
 @Composable
-private fun DriveDistanceChip(meters: Double, primary: Boolean) {
+internal fun DriveDistanceChip(meters: Double, primary: Boolean) {
     val text = when {
         meters <= 0.5 -> "0 m"
         meters >= 1000.0 -> String.format(Locale.US, "%.1f km", meters / 1000.0)
@@ -393,7 +409,7 @@ private fun DriveDistanceChip(meters: Double, primary: Boolean) {
 }
 
 @Composable
-private fun DriveHazardBadge(hazard: DriveHazardWarning) {
+internal fun DriveHazardBadge(hazard: DriveHazardWarning) {
     val border = when (hazard.severity) {
         HazardSeverity.CRITICAL, HazardSeverity.HIGH -> DriveRed
         HazardSeverity.MEDIUM -> Color(0xFFF57C00)
@@ -483,7 +499,7 @@ private fun HazardWarningSign(type: HazardType, border: Color, size: Dp) {
 }
 
 @Composable
-private fun DriveManeuverBadge(maneuver: DriveManeuverWarning) {
+internal fun DriveManeuverBadge(maneuver: DriveManeuverWarning) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         ManeuverSign(maneuver, size = 46.dp)
         DriveDistanceChip(maneuver.distanceMeters, primary = false)
@@ -491,7 +507,7 @@ private fun DriveManeuverBadge(maneuver: DriveManeuverWarning) {
 }
 
 @Composable
-private fun ManeuverSign(maneuver: DriveManeuverWarning, size: Dp) {
+internal fun ManeuverSign(maneuver: DriveManeuverWarning, size: Dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -556,7 +572,7 @@ private fun ManeuverSign(maneuver: DriveManeuverWarning, size: Dp) {
 }
 
 @Composable
-private fun DriveStatusBadge(offRoute: Boolean) {
+internal fun DriveStatusBadge(offRoute: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Canvas(modifier = Modifier.size(46.dp)) {
             val w = this.size.width

@@ -614,6 +614,20 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
 - Tests added for curve/counter-curve/strength selection, hazard/maneuver/speed-limit selection;
   release build and emulator smoke check confirmed 3D rendering and vehicle marker display.
 
+### Phase 32 — "Pedestre" walking mode — COMPLETE
+- Added `AppSection.PEDESTRIAN` ("Pedestre"), a full-bleed heading-up 2D map (zoom 18.6) focused on
+  live GPS with a generated pedestrian marker bitmap, shared live location follow when idle and
+  active-route GPS focus during navigation.
+- `PedestrianHud` provides a minimal symbol HUD: enlarged next maneuver arrow sign with distance
+  chip, hazard signs, GPS/off-route status sign and destination flag with remaining-distance chip;
+  only numeric distances remain as text. Top-left symbol buttons open the menu, start walking
+  navigation, open Rota completa or request location permission.
+- Pedestrian planning uses the explicit `FOOT` profile via route `profileOverride`: search bar and
+  map long-press plan walking routes; `RoutePlanPolicy` now preserves explicit `FOOT` even when a
+  bicycle is the active vehicle and disables Rally mode for walking. The `FOOT` profile is preserved
+  during start/recalculation/GPX connector routing (`OSRM foot` / Valhalla `pedestrian`, 5 km/h fallback speed).
+- Tests added for forced foot profile with a cycle vehicle and walking average speed.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

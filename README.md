@@ -93,6 +93,11 @@ and can be installed directly on Android.
   sign, upcoming hazard signs (surface, descent, rocks, water, narrow road, railway, pedestrian), next
   maneuver arrow sign, speed-limit sign and current speed digits. Works during active navigation and
   as a live GPS follow map without an active route.
+- **Pedestre (walking) mode**: full-screen heading-up 2D map focused on the live GPS position with a
+  pedestrian marker, search bar/long-press for walking routes (forced `FOOT` routing profile — OSRM
+  `foot` / Valhalla `pedestrian`, 5 km/h fallback speed; the profile is preserved for recalculation),
+  a symbol HUD with the next pedestrian maneuver arrow, hazards, GPS/off-route alerts and remaining
+  distance chip, plus quick symbol buttons to start walking navigation or open Rota completa.
 - **Bicycle mode, GPX and route manager**: select a bicycle, e-bike or e-scooter in the garage or set
   the bicycle routing profile; route planning switches to the bicycle profile, avoids motorways,
   adjusts avoid-unpaved to road vs mountain bikes (offline A* supports bicycle routing; runtime
