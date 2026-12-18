@@ -30,7 +30,7 @@ configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
 ./gradlew test                 # 244 unit tests (JVM + Android local unit tests, 37 test classes)
-./gradlew :app:assembleRelease # unsigned release APK (releases never publish debug builds)
+./gradlew :app:assembleRelease # signed release APK (releases never publish debug builds)
 ./gradlew :app:assembleDebug   # optional local development build only
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
 ```
@@ -44,7 +44,7 @@ the `gh-pages` branch:
 
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
-- Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
+- Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
 - Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.2.apk`)
 
 ```bash
@@ -63,8 +63,9 @@ country/rally packs are built on demand by `.github/workflows/europe-maps.yml` (
 offline maps* → *Run workflow*, choosing comma-separated Geofabrik slugs such as `spain,luxembourg`
 and `standard`, `rally` or `both`) and attached to the `maps-europe` release. The Vue download section queries the GitHub Releases
 API (`/releases/latest`) and links to the release asset download URLs, with direct
-`/releases/latest/download/<asset>` links as fallback. The release APK is unsigned and must be signed
-by the user before installation.
+`/releases/latest/download/<asset>` links as fallback. The release APK is signed with the repository's
+open-source release keystore (`release/roadcopilot-release.jks`, documented in `release/README.md`)
+and can be installed directly on Android.
 
 ## Main features (implemented)
 
@@ -278,7 +279,7 @@ toggles are on.
   battery SoC, EV data) are not decoded unless exposed through a validated extension; generic OBD-II
   does not provide them and the app shows them as unavailable.
 - In-progress trips are persisted at finish only; GPS accuracy is not yet displayed; release build is
-  unsigned and unminified.
+  signed and unminified.
 - Planned-route ranking uses geometry-only local analysis until full corridor/elevation analysis occurs
   at navigation start; predictive diagnostic trends are in-memory during drives (DTC risks and vehicle
   calibration persist); excluding a past trip rebuilds behaviour learning but does not retroactively

@@ -14,13 +14,23 @@ android {
         applicationId = "com.roadcopilot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.3.2"
+        versionCode = 17
+        versionName = "1.3.3"
+    }
+    signingConfigs {
+        create("release") {
+            val envStore = System.getenv("ROADCOPILOT_KEYSTORE_PATH")
+            storeFile = if (!envStore.isNullOrBlank()) file(envStore) else rootProject.file("release/roadcopilot-release.jks")
+            storePassword = System.getenv("ROADCOPILOT_KEYSTORE_PASSWORD") ?: "roadcopilot-release"
+            keyAlias = System.getenv("ROADCOPILOT_KEY_ALIAS") ?: "roadcopilot"
+            keyPassword = System.getenv("ROADCOPILOT_KEY_PASSWORD") ?: "roadcopilot-release"
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
             isDebuggable = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

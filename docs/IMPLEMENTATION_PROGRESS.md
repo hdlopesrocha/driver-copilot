@@ -1,6 +1,6 @@
 # Road Copilot — Implementation Progress
 
-Last updated: 17 December 2026
+Last updated: 18 December 2026
 
 This is the living record of what was actually implemented, verified and what remains. It is
 deliberately conservative: a feature is only marked complete when real code exists and was compiled;
@@ -14,7 +14,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
 | `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 219 unique tests, 0 failures, 0 skipped** (31 test classes; measured from XML reports). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
-| `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release-unsigned.apk` (62 MB, unsigned, minification disabled). |
+| `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release.apk` (62 MB, signed with `release/roadcopilot-release.jks`, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
 | LaTeX documentation | 18 documents compile with `pdflatex` (0 errors), including `ADVANCED_INTELLIGENCE.tex`. |
 | Emulator run | **Performed manually on Android 15 (API 35) x86_64 emulator**: all 9 drawer sections, Inteligência tabs/actions, route search + OSRM planning, simulated navigation arrival, trip report + 3D replay, learning/calibration/memory persistence, mock OBD connect/read, saved offline route start, settings/theme toggles. 4 runtime bugs found and fixed (MapLibre init crash, main-thread HTTP, arrival finalisation self-cancel, safety-notice cold-start race). No automated instrumented/Compose test suite or real hardware run. |
@@ -561,6 +561,15 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   `SHA256SUMS.txt`, removed legacy `app-release-unsigned.apk`/`app-debug.apk` assets and updated
   release notes. Website hero/download links use `RoadCopilot-latest.apk`; release list shows the
   versioned APK and latest alias.
+
+### Phase 28 — Signed installable release APKs — COMPLETE
+- Added the open-source release signing configuration (`app/build.gradle.kts`,
+  `release/roadcopilot-release.jks`, `release/README.md`) so `:app:assembleRelease` produces the
+  signed `app-release.apk` (`isDebuggable = false`) instead of an unsigned APK.
+- Release workflow now requires the signed `app-release.apk`, verifies it with `apksigner verify`
+  before publishing, and uploads it as both `RoadCopilot-vX.Y.Z.apk` and `RoadCopilot-latest.apk`.
+  Debug APKs remain prohibited. Website, README and release notes updated to state that the
+  published APK is signed and directly installable. Version bumped to 1.3.3 (versionCode 17).
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

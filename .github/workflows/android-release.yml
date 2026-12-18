@@ -96,9 +96,11 @@ jobs:
           set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           mkdir -p release-assets
-          test -f app/build/outputs/apk/release/app-release-unsigned.apk
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "release-assets/RoadCopilot-${TAG}.apk"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "release-assets/RoadCopilot-latest.apk"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          cp "$APK" "release-assets/RoadCopilot-${TAG}.apk"
+          cp "$APK" "release-assets/RoadCopilot-latest.apk"
           cp build/portugal-national-pack.zip release-assets/portugal-national-pack.zip
           if find release-assets -iname '*debug*' | grep -q .; then
             echo "Debug artifacts are not allowed in releases" >&2
@@ -118,7 +120,7 @@ jobs:
             Automated Android release of Road Copilot.
 
             ## Assets
-            - `RoadCopilot-${{ github.event.inputs.tag || github.ref_name }}.apk` — versioned release build (`isDebuggable = false`), unsigned; sign it with your own keystore before installing. Debug APKs are not published.
+            - `RoadCopilot-${{ github.event.inputs.tag || github.ref_name }}.apk` — versioned release build (`isDebuggable = false`), signed and ready to install directly on Android. Debug APKs are not published.
             - `RoadCopilot-latest.apk` — stable alias of the same release APK for latest-release download links.
             - `portugal-national-pack.zip` — self-contained Portugal offline pack (Geofabrik/OSM classified road graph and own simplified vector basemap), downloadable from *Mapas offline → Mapas da Europa*.
             - `SHA256SUMS.txt` — SHA-256 checksums for the release APKs and the national pack.

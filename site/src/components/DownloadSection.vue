@@ -177,10 +177,10 @@ const latestReleaseUrl = computed(() => release.value?.html_url || RELEASES_URL)
         </div>
 
         <aside class="download-side">
-          <div class="card side-card warning-card">
-            <span class="card-icon amber"><Icon name="alert" :size="20" /></span>
-            <h3>{{ tr({ en: 'Unsigned release build', pt: 'Build de release não assinado' }) }}</h3>
-            <p>{{ tr(d.unsignedWarning) }}</p>
+          <div class="card side-card">
+            <span class="card-icon green"><Icon name="check" :size="20" /></span>
+            <h3>{{ tr({ en: 'Signed release build', pt: 'Build de release assinado' }) }}</h3>
+            <p>{{ tr(d.signingNote) }}</p>
           </div>
           <div class="card side-card">
             <span class="card-icon cyan"><Icon name="shield" :size="20" /></span>

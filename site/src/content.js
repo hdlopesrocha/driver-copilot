@@ -218,8 +218,8 @@ export const content = {
     },
     assets: {
       release: {
-        title: L('Release APK (unsigned)', 'APK de release (não assinado)'),
-        desc: L('Versioned release build (RoadCopilot-vX.Y.Z.apk). It is unsigned — sign it with your own keystore before installing/distributing.', 'Build de release versionado (RoadCopilot-vX.Y.Z.apk). Não está assinado — assine-o com a sua própria keystore antes de instalar/distribuir.'),
+        title: L('Release APK (signed)', 'APK de release (assinado)'),
+        desc: L('Versioned signed release build (RoadCopilot-vX.Y.Z.apk). Ready to install directly on Android.', 'Build de release assinado e versionado (RoadCopilot-vX.Y.Z.apk). Pronto para instalar diretamente no Android.'),
       },
       latestAlias: {
         title: L('Latest alias', 'Alias mais recente'),
@@ -234,7 +234,7 @@ export const content = {
         L('Android 8.0 (API 26) or newer.', 'Android 8.0 (API 26) ou mais recente.'),
         L('Allow installing unknown apps for the browser/file manager you use to open the APK.', 'Permita a instalação de apps desconhecidas para o navegador/gestor de ficheiros usado para abrir o APK.'),
         L('Location permission is required for navigation; Bluetooth is optional for OBD-II adapters.', 'A permissão de localização é necessária para navegação; Bluetooth é opcional para adaptadores OBD-II.'),
-        L('Only release builds are published — no debug APK is distributed. The release APK is unsigned; sign it with your own keystore before installing.', 'Apenas builds de release são publicadas — não é distribuído APK de debug. O APK de release não está assinado; assine-o com a sua própria keystore antes de instalar.'),
+        L('Only signed release builds are published — no debug APK is distributed. The release APK can be installed directly on Android.', 'Apenas builds de release assinadas são publicadas — não é distribuído APK de debug. O APK de release pode ser instalado diretamente no Android.'),
         L('Road Copilot is an informational assistant, not an ADAS or autonomous driving system. Do not operate the phone while driving.', 'O Road Copilot é um assistente informativo, não um ADAS nem sistema de condução autónoma. Não manuseie o telemóvel durante a condução.'),
       ],
     },
@@ -246,9 +246,9 @@ export const content = {
         L('Launch Road Copilot, accept the safety notice, configure your vehicle/profile and optionally download an offline region.', 'Inicie o Road Copilot, aceite o aviso de segurança, configure o veículo/perfil e opcionalmente descarregue uma região offline.'),
       ],
     },
-    unsignedWarning: L(
-      'The release APK is unsigned. Android will refuse to install it unless you sign it first (for example with apksigner and your keystore). No signing key is included in this repository.',
-      'O APK de release não está assinado. O Android recusa instalá-lo sem o assinar primeiro (por exemplo com apksigner e a sua keystore). Nenhuma chave de assinatura está incluída neste repositório.',
+    signingNote: L(
+      'The release APK is signed with the project’s open-source release key and installs directly on Android. The keystore and certificate details are documented in release/README.md in the repository.',
+      'O APK de release está assinado com a chave de release open-source do projeto e instala-se diretamente no Android. A keystore e os detalhes do certificado estão documentados em release/README.md no repositório.',
     ),
     privacyNote: L(
       'When weather is enabled, current coordinates are sent to the configured weather provider (Open-Meteo by default). All learning, memory, replays and diagnostics stay local; there is no analytics or telemetry upload.',
