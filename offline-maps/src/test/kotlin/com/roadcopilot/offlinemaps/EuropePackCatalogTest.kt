@@ -46,15 +46,15 @@ class EuropePackCatalogTest {
         val spain = EuropePackCatalog.forSlug("spain")!!
         assertEquals(defaults.nationalPackUrl, EuropePackCatalog.packUrl(portugal, defaults))
         assertEquals(
-            "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/rally-portugal.zip",
+            "https://github.com/hdlopesrocha/road-copilot/releases/download/maps-europe/rally-portugal.zip",
             EuropePackCatalog.packUrl(portugal, defaults, rally = true),
         )
         assertEquals(
-            "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/pack-spain.zip",
+            "https://github.com/hdlopesrocha/road-copilot/releases/download/maps-europe/pack-spain.zip",
             EuropePackCatalog.packUrl(spain, defaults),
         )
         assertEquals(
-            "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/rally-spain.zip",
+            "https://github.com/hdlopesrocha/road-copilot/releases/download/maps-europe/rally-spain.zip",
             EuropePackCatalog.packUrl(spain, defaults, rally = true),
         )
         val custom = defaults.copy(

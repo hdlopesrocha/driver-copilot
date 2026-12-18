@@ -15,7 +15,7 @@ data class EuropePackSpec(
 
 /** Catalogue of Geofabrik Europe extracts usable as self-contained offline packs. */
 object EuropePackCatalog {
-    const val DEFAULT_BASE_URL = "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/"
+    const val DEFAULT_BASE_URL = "https://github.com/hdlopesrocha/road-copilot/releases/download/maps-europe/"
     const val PORTUGAL_SLUG = "portugal"
 
     val entries: List<EuropePackSpec> = listOf(

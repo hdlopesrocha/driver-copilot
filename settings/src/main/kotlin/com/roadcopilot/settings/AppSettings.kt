@@ -40,8 +40,8 @@ data class AppSettings(
     val autoUpdateRegionsOnWifi: Boolean = false,
     val autoDownloadCurrentRegion: Boolean = false,
     val autoDownloadRegionRadiusKm: Double = 5.0,
-    val nationalPackUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/portugal-national-pack.zip",
-    val europePackBaseUrl: String = "https://github.com/hdlopesrocha/driver-copilot/releases/download/maps-europe/",
+    val nationalPackUrl: String = "https://github.com/hdlopesrocha/road-copilot/releases/latest/download/portugal-national-pack.zip",
+    val europePackBaseUrl: String = "https://github.com/hdlopesrocha/road-copilot/releases/download/maps-europe/",
     // Driving profile & voice
     val activeProfileId: String = BuiltInProfiles.NORMAL_ID,
     val voiceOutputEnabled: Boolean = true, // mutes audio output; announcements are still generated and logged

@@ -36,7 +36,7 @@ import java.util.zip.ZipFile
 /** Constants for the self-contained national (country-sized) offline packs. */
 object NationalPacks {
     const val PORTUGAL_ID = "national-portugal"
-    const val DEFAULT_URL = "https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/portugal-national-pack.zip"
+    const val DEFAULT_URL = "https://github.com/hdlopesrocha/road-copilot/releases/latest/download/portugal-national-pack.zip"
     fun workName(regionId: String): String = "national_pack_$regionId"
     const val TASK_TYPE = "NATIONAL_PACK"
     const val TILE_SOURCE_ID = "national-basemap"

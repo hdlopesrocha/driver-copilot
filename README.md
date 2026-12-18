@@ -42,16 +42,16 @@ intelligence systems and downloads APK files **directly from GitHub Releases** o
 (no APK binaries are hosted in the site or committed to git). It is published to GitHub Pages from
 the `gh-pages` branch:
 
-- Website: <https://hdlopesrocha.github.io/driver-copilot/>
-- Releases and APKs: <https://github.com/hdlopesrocha/driver-copilot/releases>
-- Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/RoadCopilot-latest.apk>
+- Website: <https://hdlopesrocha.github.io/road-copilot/>
+- Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
+- Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
 - Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.2.apk`)
 
 ```bash
 cd site
 npm install
 npm run build                  # copies docs/*.pdf into site/dist/docs and builds the static site
-npm run dev                    # local preview at http://localhost:5173/driver-copilot/
+npm run dev                    # local preview at http://localhost:5173/road-copilot/
 ```
 
 APKs are built and attached to a GitHub Release by the workflow `.github/workflows/android-release.yml`

@@ -1,4 +1,4 @@
-export const REPO = 'hdlopesrocha/driver-copilot'
+export const REPO = 'hdlopesrocha/road-copilot'
 export const REPO_URL = `https://github.com/${REPO}`
 export const RELEASES_URL = `${REPO_URL}/releases`
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`
@@ -195,8 +195,8 @@ export const content = {
     kicker: L('Download', 'Download'),
     title: L('Get the released APK from GitHub Releases', 'Obtenha o APK publicado no GitHub Releases'),
     intro: L(
-      'Install the latest Road Copilot build on a compatible Android device. APK files are served directly from the GitHub Releases of hdlopesrocha/driver-copilot — this page never hosts or mirrors APK binaries.',
-      'Instale a versão mais recente do Road Copilot num dispositivo Android compatível. Os ficheiros APK são servidos diretamente dos GitHub Releases de hdlopesrocha/driver-copilot — esta página nunca aloja nem espelha binários APK.',
+      'Install the latest Road Copilot build on a compatible Android device. APK files are served directly from the GitHub Releases of hdlopesrocha/road-copilot — this page never hosts or mirrors APK binaries.',
+      'Instale a versão mais recente do Road Copilot num dispositivo Android compatível. Os ficheiros APK são servidos diretamente dos GitHub Releases de hdlopesrocha/road-copilot — esta página nunca aloja nem espelha binários APK.',
     ),
     releaseSource: L('Release source: GitHub Releases API', 'Fonte da release: GitHub Releases API'),
     status: {
