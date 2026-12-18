@@ -171,7 +171,12 @@ class ValhallaRoutingProvider(
         val all = listOf(request.origin) + request.waypoints + request.destination
         require(all.size >= 2) { "Route needs origin and destination" }
         val locations = all.joinToString(",") { String.format(Locale.US, "{\"lat\":%.6f,\"lon\":%.6f}", it.latitude, it.longitude) }
-        val lang = if (request.language.lowercase(Locale.ROOT).startsWith("pt")) "pt-PT" else "en-US"
+        val lang = when {
+            request.language.lowercase(Locale.ROOT).startsWith("pt") -> "pt-PT"
+            request.language.lowercase(Locale.ROOT).startsWith("en") -> "en-US"
+            Regex("[a-zA-Z]{2,3}-[a-zA-Z]{2,4}").matches(request.language) -> request.language
+            else -> "en-US"
+        }
         val costingOptions = buildList {
             if (request.avoidTolls) add("\"use_tolls\":0")
             if (request.avoidHighways) add("\"use_highways\":0")

@@ -50,6 +50,29 @@ class RouteFeaturesTest {
     }
 
     @Test
+    fun maneuverInstructionsAreLocalizedForRequestedEuropeanLanguages() {
+        assertEquals("Tournez à droite sur Rue A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.RIGHT, "Rue A", language = "fr-FR"))
+        assertEquals("Gire a la izquierda en Calle A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.LEFT, "Calle A", language = "es-ES"))
+        assertEquals("Svolta a destra su Via A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.RIGHT, "Via A", language = "it-IT"))
+        assertEquals("Biegen Sie links ab auf Straße A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.LEFT, "Straße A", language = "de-DE"))
+        assertEquals("Skręć w prawo w Ulica A", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.RIGHT, "Ulica A", language = "pl-PL"))
+        assertEquals("Vous êtes arrivé à destination", ManeuverTextGenerator.generate(ManeuverType.ARRIVE, ManeuverModifier.STRAIGHT, null, language = "fr-FR"))
+        assertEquals("Hai raggiunto la destinazione", ManeuverTextGenerator.generate(ManeuverType.ARRIVE, ManeuverModifier.STRAIGHT, null, language = "it-IT"))
+        assertEquals("Dotarłeś do celu", ManeuverTextGenerator.generate(ManeuverType.ARRIVE, ManeuverModifier.STRAIGHT, null, language = "pl-PL"))
+        assertTrue(ManeuverTextGenerator.generate(ManeuverType.ROUNDABOUT, ManeuverModifier.UNKNOWN, null, exitNumber = 2, language = "de-DE").contains("2."))
+        assertTrue(ManeuverTextGenerator.generate(ManeuverType.ROUNDABOUT, ManeuverModifier.UNKNOWN, null, exitNumber = 2, language = "fr-FR").contains("2e"))
+    }
+
+    @Test
+    fun gpxDepartInstructionIsLocalized() {
+        val track = GpxTrack("Parque", listOf(GpxTrackPoint(38.72, -9.14), GpxTrackPoint(38.73, -9.13)))
+        val fr = GpxCodec.toRoute(track, RoutingProfile.BICYCLE, speedKmh = 18.0, language = "fr-FR")
+        assertEquals("Suivez l'itinéraire Parque", fr.steps.first().instruction)
+        val de = GpxCodec.toRoute(track, RoutingProfile.CAR, speedKmh = 50.0, language = "de-DE")
+        assertEquals("Folgen Sie der Route Parque", de.steps.first().instruction)
+    }
+
+    @Test
     fun gpxParseTrackAndRoutePointsWithElevation() {
         val xml = """
             <?xml version="1.0"?>

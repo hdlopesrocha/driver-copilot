@@ -24,7 +24,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Portugal / European national offline packs | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` generalized for all 53 Geofabrik Europe entries (countries + Azores/Alps/DACH/Britain–Ireland), generic Natural Earth selection by actual feature geometry, `includesTracks` rally packs and catalog-driven URLs. Portugal v1.0.4 stats retained (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 restrictions, 103.1 MiB graph, ~54 MB zip). Emulator: catalog search/filter, Andorra rally pack download from local HTTP server (`rally-andorra.zip`), coexistence with Portugal, local basemap rendering with track/paved classes, stale-GPS focus and offline route planning/active navigation with Rally mode. |
 | European maps / Rally mode | **Implemented and unit-tested**: 53-entry `EuropePackCatalog` with accent-insensitive search, standard/rally URLs and configurable base URL; multi-map `NationalPackManager` and routing/basemap pack selection; Rally mode weighting in both offline routers (unpaved/track ×1 vs paved motorway/trunk ×8, primary/secondary ×5, tertiary ×3.5, local ×2.5), snapshot persistence, UI badge/caution and Settings switch. Differential dirt-vs-paved route selection verified by unit tests in `OfflineRouterTest` and `CompactNationalGraphTest`; emulator UI download + rally route planning verified. |
 | Automatic current-region download | **Implemented and emulator verified**: opt-in `autoDownloadCurrentRegion` setting (and 1–15 km radius), `CurrentRegionAutoDownloader` monitors settings/connectivity/location while the app process is alive, checks validated Internet and location permission, skips existing covering regions, delegates to `OfflineRegionManager.createRegion`/WorkManager; status shown in UI. Unit tests cover policy/request coverage; emulator showed waiting status with Wi-Fi/data off and automatic creation of `Região automática 38.722, -9.139` after Wi-Fi became validated. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 offline recalculation on off-route deviation; v1.1.5 map-first navigation UI with full-route tab; v1.1.6 clean map screen, menu-based `Mapa`/`Rota completa` sections and customizable map overlays; v1.2.0 current release with bicycle mode, GPX/route manager, vehicle garage/catalog, vehicle selection and vehicle-aware gear/route options (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 offline recalculation on off-route deviation; v1.1.5 map-first navigation UI with full-route tab; v1.1.6 clean map screen, menu-based `Mapa`/`Rota completa` sections and customizable map overlays; v1.2.0 bicycle mode, GPX/route manager, vehicle garage/catalog, vehicle selection and vehicle-aware gear/route options; v1.3.0 current release with full European language support (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
 
 ## Phases
 
@@ -517,6 +517,31 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   bicycles. Cargo load is passed from settings into live evaluation; emulator smoke verified bicycle
   active navigation with clean HUD and vehicle screen without crashes.
 - Build/test verified: **239 tests, 36 classes, 0 failures**; debug/release APK build.
+
+### Phase 25 — All European languages (UI, voice, routing, search) — COMPLETE (build + emulator smoke verified)
+- Added `LanguageCatalog` (48 European language tags/native names including all EU languages, EFTA/UK,
+  Balkans, Eastern Europe and regional languages: Faroese, Welsh, Irish, Scottish Gaelic, Breton,
+  Corsican, Occitan, Romansh, Catalan, Galician, Basque, Georgian, Armenian, Azerbaijani) and
+  `AppSettings.appLanguage` (DataStore key `app_language`, normalized to the catalog).
+- Added runtime `UiTranslator`: per-language JSON dictionaries in `app/src/main/assets/i18n`
+  (46 generated dictionaries with 1,211 UI strings each; Portuguese is the source language and
+  missing entries fall back to English). `LocalAppLocalizer` in design-system translates Material
+  components (`SectionCard`, `MetricTile`, `StatusBadge`, `SpeedGauge`, etc.); a package-level
+  `Text` wrapper in `app.ui` localizes all Compose texts/dialogs/fields/buttons, and snackbars are
+  translated before display. Settings → *Idioma da aplicação* shows the current language and opens a
+  scrollable dialog listing all 48 languages; selecting one calls `setAppLanguage`, which reloads the
+  dictionary immediately, switches the active voice profile language and re-checks TTS availability.
+- Voice language chips list all `LanguageCatalog` languages; Nominatim search uses the app language
+  base code; Valhalla receives the BCP-47 locale tag (pt-PT/en-US preserved for compatibility);
+  `ManeuverTextGenerator` and GPX depart instructions were localized for Portuguese, English, French,
+  Spanish, Italian, German and Polish (English fallback otherwise); OSRM fallback instructions reuse
+  that generator.
+- Key navigation/settings labels were reviewed for the core languages (e.g. Settings/Definições,
+  Intelligence, Gear shift advisor, route type, language labels). Technical/long strings are
+  machine-translated and marked as indicative in release notes.
+- Build/test verified: **244 tests, 37 classes, 0 failures** (LanguageCatalog and localized routing/GPX
+  tests added); emulator smoke check with live French UI confirmed immediate translation of settings,
+  drawer/profile cards and persisted language selection; debug/release APK build.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

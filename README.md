@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 239 unit tests (JVM + Android local unit tests, 36 test classes)
+./gradlew test                 # 244 unit tests (JVM + Android local unit tests, 37 test classes)
 ./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease # unsigned release APK
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -103,6 +103,13 @@ by the user before installation.
   with ratio-based gear inference. Bicycles/e-bikes recommend front chainring and rear sprocket by
   teeth ratios and road/mountain/hybrid cadence targets (showing cadence and development); e-scooters
   receive no-gear/energy advice.
+- **All European languages (UI, voice, routing, search)**: Settings → *Idioma da aplicação* offers
+  48 European languages and switches the interface immediately (asset dictionaries for 46 languages plus
+  Portuguese reference and English fallback; 1,211 UI strings). Changing the language also aligns the
+  active voice profile language, search language and provider locale tags; voice language chips list
+  all European languages. Turn-by-turn/GPX instructions are localized for Portuguese, English, French,
+  Spanish, Italian, German and Polish (English fallback otherwise), and all UI text goes through a
+  runtime localizer including Material components and snackbars.
 - **Road geometry engine**: resampling, Savitzky–Golay smoothing, signed curvature (heading derivative +
   Menger circumcircle cross-check), segmentation, five-level classification (very slight → very
   sharp), hairpins, tightening/opening/compound shapes, S-curves, reverse curves, consecutive sharp

@@ -239,7 +239,8 @@ class NavigationSessionManager @Inject constructor(
     suspend fun search(query: String): Result<List<Place>> = runCatching {
         val settings = container.settingsRepository.current()
         if (!settings.onlineServicesEnabled) error("Pesquisa online desativada nas definições.")
-        val language = if (container.activePolicy.language.lowercase(Locale.ROOT).startsWith("pt")) "pt" else "en"
+        val languageTag = settings.appLanguage.ifBlank { container.activePolicy.language }
+        val language = java.util.Locale.forLanguageTag(languageTag).language.ifBlank { "en" }
         val search = NominatimPlaceSearch(container.httpClient, settings.endpoints, RateLimiter(1_100))
         search.search(query, limit = 6, language = language).getOrThrow()
     }

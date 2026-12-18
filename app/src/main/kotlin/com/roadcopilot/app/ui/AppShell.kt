@@ -38,11 +38,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,12 +53,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.roadcopilot.app.AppViewModel
+import com.roadcopilot.design.LocalAppLocalizer
 import com.roadcopilot.design.RoadCopilotTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppSection(val label: String, val icon: ImageVector) {
     MAP("Mapa", Icons.Outlined.Map),
@@ -79,6 +83,14 @@ enum class AppSection(val label: String, val icon: ImageVector) {
 @Composable
 fun RoadCopilotRoot(vm: AppViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var localizationVersion by remember { mutableStateOf(0) }
+    LaunchedEffect(settings.appLanguage) {
+        withContext(Dispatchers.IO) { UiTranslator.activate(context, settings.appLanguage) }
+        localizationVersion++
+    }
+    val localizer = remember(localizationVersion) { { text: String -> UiTranslator.translate(text) } }
+    CompositionLocalProvider(LocalAppLocalizer provides localizer) {
     RoadCopilotTheme(themeMode = settings.themeMode, nightHighContrast = settings.nightHighContrast) {
         var section by rememberSaveable { mutableStateOf(AppSection.MAP) }
         // Camera preferences survive section changes (Mapa <-> Rota completa) during the session.
@@ -95,11 +107,11 @@ fun RoadCopilotRoot(vm: AppViewModel) {
         val message by vm.message.collectAsStateWithLifecycle()
         val intelligenceMessage by vm.intelligenceMessage.collectAsStateWithLifecycle()
         val navUi by vm.navUi.collectAsStateWithLifecycle()
-        LaunchedEffect(message) {
-            message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
+        LaunchedEffect(message, localizationVersion) {
+            message?.let { snackbar.showSnackbar(UiTranslator.translate(it)); vm.consumeMessage() }
         }
-        LaunchedEffect(intelligenceMessage) {
-            intelligenceMessage?.let { snackbar.showSnackbar(it); vm.consumeIntelligenceMessage() }
+        LaunchedEffect(intelligenceMessage, localizationVersion) {
+            intelligenceMessage?.let { snackbar.showSnackbar(UiTranslator.translate(it)); vm.consumeIntelligenceMessage() }
         }
         if (showSafetyNotice) {
             AlertDialog(
@@ -208,5 +220,6 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                 }
             }
         }
+    }
     }
 }

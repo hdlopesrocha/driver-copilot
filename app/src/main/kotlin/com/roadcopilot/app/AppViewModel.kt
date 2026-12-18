@@ -44,6 +44,7 @@ import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.DrivingProfiles
 import com.roadcopilot.profile.BuiltInProfiles
 import com.roadcopilot.settings.AppSettings
+import com.roadcopilot.settings.LanguageCatalog
 import com.roadcopilot.tts.TtsState
 import com.roadcopilot.vehicle.AdapterInfo
 import com.roadcopilot.vehicle.ObdConnectionStatus
@@ -163,6 +164,20 @@ class AppViewModel @Inject constructor(
             if (transform(settings.value).developerMode) {
                 // Developer settings changes may switch telemetry backend; container reacts via settings flow.
             }
+        }
+    }
+
+    /** Changes the app UI/routing/search language and aligns the active voice profile language. */
+    fun setAppLanguage(tag: String) {
+        val normalized = LanguageCatalog.normalize(tag)
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(appLanguage = normalized) }
+            runCatching {
+                container.updateActiveProfileConfiguration { cfg ->
+                    cfg.copy(voice = cfg.voice.copy(language = normalized, voiceName = null))
+                }
+            }
+            checkVoiceLanguage()
         }
     }
 

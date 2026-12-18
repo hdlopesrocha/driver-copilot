@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -17,7 +18,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +47,7 @@ import com.roadcopilot.profile.CopilotVerbosity
 import com.roadcopilot.profile.ProfileBounds
 import com.roadcopilot.profile.ProfileType
 import com.roadcopilot.settings.AppSettings
+import com.roadcopilot.settings.LanguageCatalog
 import com.roadcopilot.settings.MapOverlayElements
 import com.roadcopilot.routing.RouteStrategy
 import com.roadcopilot.tts.TtsState
@@ -121,6 +122,7 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     var showDuplicate by rememberSaveable { mutableStateOf(false) }
     var duplicateName by rememberSaveable { mutableStateOf("") }
     var widgetOrderDraft by rememberSaveable(settings.widgetOrder) { mutableStateOf(settings.widgetOrder) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
     var profileNameDraft by rememberSaveable(profile.profileId, profile.name) { mutableStateOf(profile.name) }
     val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -129,6 +131,15 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     fun update(transform: (AppSettings) -> AppSettings) = vm.updateSettings(transform)
 
     ScreenColumn(modifier) {
+        SectionCard(title = "Idioma da aplicação") {
+            val currentLanguage = LanguageCatalog.byTag(settings.appLanguage)
+            InfoRow("Idioma atual", "${currentLanguage?.nativeName ?: settings.appLanguage} (${settings.appLanguage})", emphasize = true)
+            Text(
+                "Escolha entre todas as línguas europeias. O idioma selecionado aplica-se à interface, à voz, às instruções de rota e à pesquisa. Traduções em falta usam o inglês como alternativa.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = { showLanguageDialog = true }) { Text("Alterar idioma") }
+        }
         SectionCard(title = "Perfil de condução ativo") {
             ChipRow(
                 profiles.map { it.profileId to (it.name + if (it.profileId in BUILT_IN_IDS) "" else " ✎") },
@@ -165,7 +176,7 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             Text("Verbividade", style = MaterialTheme.typography.bodyLarge)
             ChipRow(CopilotVerbosity.entries.map { it.name to it.name.lowercase() }, c.voice.verbosity.name) { v -> vm.updateActiveProfileConfiguration { it.copy(voice = it.voice.copy(verbosity = CopilotVerbosity.valueOf(v))) } }
             Text("Idioma da voz", style = MaterialTheme.typography.bodyLarge)
-            ChipRow(listOf("pt-PT" to "Português (pt-PT)", "en-GB" to "English (en-GB)"), c.voice.language) { v -> vm.updateActiveProfileConfiguration { it.copy(voice = it.voice.copy(language = v, voiceName = null)) } }
+            ChipRow(LanguageCatalog.languages.map { it.tag to "${it.nativeName} (${it.tag})" }, LanguageCatalog.normalize(c.voice.language)) { v -> vm.updateActiveProfileConfiguration { it.copy(voice = it.voice.copy(language = v, voiceName = null)) } }
             SwitchRow("Aviso antecipado adicional (EARLY)", c.curveAnnouncement.earlyWarningEnabled, { v -> vm.updateActiveProfileConfiguration { it.copy(curveAnnouncement = it.curveAnnouncement.copy(earlyWarningEnabled = v)) } })
             SwitchRow("Resumo de sequências de curvas", c.curveAnnouncement.sequenceSummaryEnabled, { v -> vm.updateActiveProfileConfiguration { it.copy(curveAnnouncement = it.curveAnnouncement.copy(sequenceSummaryEnabled = v)) } })
             SwitchRow("Aviso de fim de curva", c.curveAnnouncement.completionEnabled, { v -> vm.updateActiveProfileConfiguration { it.copy(curveAnnouncement = it.curveAnnouncement.copy(completionEnabled = v)) } })
@@ -384,6 +395,33 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
         }
     }
 
+    if (showLanguageDialog) {
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            title = { Text("Idioma da aplicação") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Selecione o idioma da interface, voz, instruções e pesquisa.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LanguageCatalog.languages.forEach { language ->
+                        val selected = LanguageCatalog.normalize(settings.appLanguage) == language.tag
+                        TextButton(
+                            onClick = { vm.setAppLanguage(language.tag); showLanguageDialog = false },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "${if (selected) "✓ " else ""}${language.nativeName} — ${language.englishName} (${language.tag})",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLanguageDialog = false }) { Text("Fechar") } },
+        )
+    }
     if (showDuplicate) {
         AlertDialog(
             onDismissRequest = { showDuplicate = false },

@@ -18,6 +18,7 @@ class SettingsRepository(context: Context) {
     private val dataStore = context.applicationContext.settingsDataStore
 
     private object Keys {
+        val appLanguage = stringPreferencesKey("app_language")
         val routingProfile = stringPreferencesKey("routing_profile")
         val routingProvider = stringPreferencesKey("routing_provider")
         val avoidTolls = booleanPreferencesKey("avoid_tolls")
@@ -82,6 +83,7 @@ class SettingsRepository(context: Context) {
     private fun map(prefs: androidx.datastore.preferences.core.Preferences): AppSettings {
         val d = AppSettings()
         return AppSettings(
+            appLanguage = LanguageCatalog.normalize(prefs[Keys.appLanguage] ?: d.appLanguage),
             routingProfile = prefs[Keys.routingProfile] ?: d.routingProfile,
             routingProvider = prefs[Keys.routingProvider] ?: d.routingProvider,
             avoidTolls = prefs[Keys.avoidTolls] ?: d.avoidTolls,
@@ -151,6 +153,7 @@ class SettingsRepository(context: Context) {
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs ->
             val s = transform(map(prefs))
+            prefs[Keys.appLanguage] = LanguageCatalog.normalize(s.appLanguage)
             prefs[Keys.routingProfile] = s.routingProfile
             prefs[Keys.routingProvider] = s.routingProvider
             prefs[Keys.avoidTolls] = s.avoidTolls

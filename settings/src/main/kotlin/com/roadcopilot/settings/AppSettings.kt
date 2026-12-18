@@ -5,6 +5,8 @@ import com.roadcopilot.profile.BuiltInProfiles
 
 /** All user-configurable preferences stored in DataStore. Active profile configuration lives in the profile engine/DB. */
 data class AppSettings(
+    // Interface / voice / routing language (BCP-47; see LanguageCatalog)
+    val appLanguage: String = LanguageCatalog.DEFAULT_TAG,
     // Navigation & routing
     val routingProfile: String = "CAR",
     val routingProvider: String = "osrm", // osrm | valhalla

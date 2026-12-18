@@ -56,6 +56,7 @@ fun SpeedGauge(
                 drawArc(primary, startAngle, sweep * fraction, useCenter = false, topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
             }
         }
+        val loc = LocalAppLocalizer.current
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = speedKmh?.roundToInt()?.toString() ?: "—",
@@ -63,10 +64,10 @@ fun SpeedGauge(
             )
             Text(unitLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (sourceLabel.isNotBlank()) {
-                Text(sourceLabel, style = MaterialTheme.typography.labelLarge, color = primary, textAlign = TextAlign.Center)
+                Text(loc(sourceLabel), style = MaterialTheme.typography.labelLarge, color = primary, textAlign = TextAlign.Center)
             }
             if (!sublabel.isNullOrBlank()) {
-                Text(sublabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                Text(loc(sublabel), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             }
         }
     }
@@ -82,26 +83,28 @@ fun MetricTile(
     badgeColor: Color = MaterialTheme.colorScheme.primary,
     supporting: String? = null,
 ) {
+    val loc = LocalAppLocalizer.current
     Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(14.dp)) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                Text(loc(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 if (badge != null) StatusBadge(badge, badgeColor)
             }
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(value, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
                 if (unit != null) Text(" $unit", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (!supporting.isNullOrBlank()) Text(supporting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!supporting.isNullOrBlank()) Text(loc(supporting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
 fun StatusBadge(text: String, color: Color = MaterialTheme.colorScheme.primary) {
+    val loc = LocalAppLocalizer.current
     Surface(color = color.copy(alpha = 0.18f), shape = RoundedCornerShape(8.dp)) {
         Text(
-            text, color = color, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+            loc(text), color = color, style = MaterialTheme.typography.labelLarge, maxLines = 1,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
@@ -109,9 +112,10 @@ fun StatusBadge(text: String, color: Color = MaterialTheme.colorScheme.primary) 
 
 @Composable
 fun SectionCard(title: String?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val loc = LocalAppLocalizer.current
     Card(modifier = modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(16.dp)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (title != null) Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+            if (title != null) Text(loc(title), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
             content()
         }
     }

@@ -60,10 +60,18 @@ object GpxCodec {
         val speedMps = (speedKmh.coerceIn(2.0, 130.0)) / 3.6
         val duration = distance / speedMps
         val routeName = track.name?.takeIf { it.isNotBlank() }
-        val departInstruction = if (routeName != null) {
-            if (language.lowercase(Locale.ROOT).startsWith("pt")) "Siga pela rota $routeName" else "Follow the route $routeName"
-        } else {
-            if (language.lowercase(Locale.ROOT).startsWith("pt")) "Siga pela rota GPX" else "Follow the GPX route"
+        val departInstruction = run {
+            val lang = language.lowercase(Locale.ROOT).substringBefore('-')
+            val roadSuffix = routeName?.let { " $it" } ?: ""
+            when (lang) {
+                "pt" -> if (routeName != null) "Siga pela rota $routeName" else "Siga pela rota GPX"
+                "fr" -> if (routeName != null) "Suivez l'itinéraire $routeName" else "Suivez l'itinéraire GPX"
+                "es" -> if (routeName != null) "Siga la ruta $routeName" else "Siga la ruta GPX"
+                "it" -> if (routeName != null) "Segui il percorso $routeName" else "Segui il percorso GPX"
+                "de" -> if (routeName != null) "Folgen Sie der Route $routeName" else "Folgen Sie der GPX-Route"
+                "pl" -> if (routeName != null) "Jedź trasą $routeName" else "Jedź trasą GPX"
+                else -> if (routeName != null) "Follow the route $routeName" else "Follow the GPX route"
+            }
         }
         val steps = listOf(
             RouteStep(
