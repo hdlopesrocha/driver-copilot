@@ -243,7 +243,7 @@ fun DashboardScreen(vm: AppViewModel, modifier: Modifier = Modifier, onNavigate:
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = { onNavigate(AppSection.NAVIGATION) }, modifier = Modifier.weight(1f)) { Text("Ir para Navegação") }
+            Button(onClick = { onNavigate(AppSection.MAP) }, modifier = Modifier.weight(1f)) { Text("Ir para o mapa") }
             OutlinedButton(onClick = { onNavigate(AppSection.VEHICLE) }, modifier = Modifier.weight(1f)) { Text("Dashboard do veículo") }
         }
         Spacer(Modifier.height(4.dp))

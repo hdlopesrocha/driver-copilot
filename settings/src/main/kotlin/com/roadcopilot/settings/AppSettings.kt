@@ -58,6 +58,8 @@ data class AppSettings(
     val themeMode: String = "SYSTEM", // SYSTEM | LIGHT | DARK
     val nightHighContrast: Boolean = true,
     val widgetOrder: String = "speed,limit,navigation,next_curve,next_hazard,gear,obd,gps_accuracy,trip_distance,eta",
+    // Map overlay customization (see MapOverlayElements)
+    val mapOverlayElements: String = MapOverlayElements.default,
     // Analytics & retention
     val tripRecordingEnabled: Boolean = true,
     val tripRetentionDays: Int = 365,

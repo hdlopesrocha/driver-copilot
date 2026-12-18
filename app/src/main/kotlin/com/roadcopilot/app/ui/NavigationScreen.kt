@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,20 +21,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,24 +59,31 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.roadcopilot.app.AppViewModel
-import com.roadcopilot.design.AttributionFooter
+import com.roadcopilot.app.navigation.NavigationUiState
+import com.roadcopilot.design.SectionCard
 import com.roadcopilot.design.StatusBadge
 import com.roadcopilot.design.curveCategoryLabel
 import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.geo.GeoPoint
 import com.roadcopilot.geo.Polyline
 import com.roadcopilot.offlinemaps.NationalPackManifest
+import com.roadcopilot.settings.AppSettings
+import com.roadcopilot.settings.MapOverlayElements
 import com.roadcopilot.vehicle.ParameterId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,7 +104,6 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import java.io.File
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val SRC_ROUTE = "rc-route"
@@ -93,6 +112,19 @@ private const val SRC_HAZARDS = "rc-hazards"
 private const val SRC_VEHICLE = "rc-vehicle"
 private const val SRC_DEST = "rc-dest"
 private const val DEFAULT_ONLINE_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+
+private val Amber = Color(0xFFFFB300)
+private val Danger = Color(0xFFFF5A5F)
+private val Success = Color(0xFF39D98A)
+
+/** Camera orientation/tilt preferences shared between the map and route screens. */
+data class MapCameraPreferences(
+    val is3D: Boolean = false,
+    val compassOrientation: Boolean = false,
+    val followMovement: Boolean = true,
+)
+
+private enum class MapDisplayMode { MAP, ROUTE_OVERVIEW }
 
 private fun installOverlayLayers(style: Style) {
     val empty = FeatureCollection.fromFeatures(emptyArray<Feature>())
@@ -152,7 +184,140 @@ private fun pointsCollection(points: List<GeoPoint>): FeatureCollection =
     else FeatureCollection.fromFeatures(points.map { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }.toTypedArray())
 
 @Composable
-fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
+fun MapScreen(
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    cameraPreferences: MapCameraPreferences,
+    onCameraPreferencesChange: (MapCameraPreferences) -> Unit,
+    onOpenMenu: () -> Unit,
+    onOpenRouteOverview: () -> Unit,
+) {
+    NavigationMapHost(
+        vm = vm,
+        modifier = modifier,
+        displayMode = MapDisplayMode.MAP,
+        cameraPreferences = cameraPreferences,
+        onCameraPreferencesChange = onCameraPreferencesChange,
+        onOpenMenu = onOpenMenu,
+        onOpenRouteOverview = onOpenRouteOverview,
+        onOpenMap = {},
+    )
+}
+
+@Composable
+fun RouteOverviewScreen(
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    onOpenMap: () -> Unit,
+) {
+    NavigationMapHost(
+        vm = vm,
+        modifier = modifier,
+        displayMode = MapDisplayMode.ROUTE_OVERVIEW,
+        cameraPreferences = MapCameraPreferences(),
+        onCameraPreferencesChange = {},
+        onOpenMenu = {},
+        onOpenRouteOverview = {},
+        onOpenMap = onOpenMap,
+    )
+}
+
+@Composable
+private fun MapCanvas(mapView: MapView?, mapFailed: Boolean, modifier: Modifier = Modifier) {
+    if (mapView != null && !mapFailed) {
+        AndroidView(factory = { mapView }, modifier = modifier)
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "O mapa não está disponível neste dispositivo. A pesquisa e o cálculo de rotas continuam disponíveis.",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MapHudSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 2.dp,
+        content = content,
+    )
+}
+
+@Composable
+private fun MapHudChip(text: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface) {
+    MapHudSurface(modifier) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = color,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun MapMetricTile(label: String, value: String, modifier: Modifier = Modifier, accent: Color? = null) {
+    MapHudSurface(modifier) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = accent ?: MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudToggle(label: String, selected: Boolean, onClick: () -> Unit) {
+    val background = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    val foreground = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(background)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = foreground)
+    }
+}
+
+@Composable
+private fun MapAttribution(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.80f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun NavigationMapHost(
+    vm: AppViewModel,
+    modifier: Modifier,
+    displayMode: MapDisplayMode,
+    cameraPreferences: MapCameraPreferences,
+    onCameraPreferencesChange: (MapCameraPreferences) -> Unit,
+    onOpenMenu: () -> Unit,
+    onOpenRouteOverview: () -> Unit,
+    onOpenMap: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -194,12 +359,9 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 
     var query by rememberSaveable { mutableStateOf("") }
-    var routeTab by rememberSaveable { mutableStateOf("ROTA") }
     var searchExpanded by rememberSaveable { mutableStateOf(true) }
-    var is3D by rememberSaveable { mutableStateOf(false) }
-    var compassOrientation by rememberSaveable { mutableStateOf(false) }
-    var followMovement by rememberSaveable { mutableStateOf(true) }
     var compassHeading by remember { mutableStateOf<Float?>(null) }
+    val overlayKeys = remember(settings.mapOverlayElements) { MapOverlayElements.parse(settings.mapOverlayElements) }
 
     val hasRouteForMap = navUi.active || navUi.route != null || navUi.plannedRoutes.isNotEmpty()
     val selectedRouteForMap = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
@@ -212,21 +374,17 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             }.getOrNull()
             ?: 0f
     }
-    LaunchedEffect(navUi.active, navUi.plannedRoutes.isNotEmpty()) {
-        if (navUi.active) {
-            routeTab = "NAV"
-            searchExpanded = false
-        } else if (navUi.plannedRoutes.isNotEmpty()) {
-            routeTab = "ROTA"
-            searchExpanded = false
-        } else {
-            routeTab = "ROTA"
-            searchExpanded = true
+    LaunchedEffect(navUi.active, navUi.planning, navUi.plannedRoutes.isEmpty(), navUi.route == null) {
+        searchExpanded = when {
+            navUi.active -> false
+            navUi.plannedRoutes.isEmpty() && navUi.route == null && !navUi.planning -> true
+            else -> searchExpanded
         }
     }
+
     // Device compass for compass-oriented map view (only registered while that mode is selected).
-    DisposableEffect(compassOrientation) {
-        if (!compassOrientation) {
+    DisposableEffect(displayMode, cameraPreferences.compassOrientation) {
+        if (displayMode != MapDisplayMode.MAP || !cameraPreferences.compassOrientation) {
             compassHeading = null
             return@DisposableEffect onDispose {}
         }
@@ -294,6 +452,7 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             runCatching { sensorManager.unregisterListener(listener) }
         }
     }
+
     // Creating a MapView can fail on devices with an incompatible/incomplete MapLibre native runtime.
     // Keep that failure local to the map surface instead of taking down the whole app on tab open.
     val mapViewResult = remember { runCatching { MapView(context) } }
@@ -351,7 +510,14 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                     map.setMinZoomPreference(3.0); map.setMaxZoomPreference(19.0)
                     runCatching { map.uiSettings.isAttributionEnabled = true; map.uiSettings.isCompassEnabled = true }
                     map.addOnMapLongClickListener { latLng ->
-                        if (!vm.navUi.value.active) vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
+                        if (!vm.navUi.value.active) {
+                            vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
+                            if (displayMode == MapDisplayMode.MAP) {
+                                searchExpanded = false
+                                vm.clearSearch()
+                                onOpenRouteOverview()
+                            }
+                        }
                         true
                     }
                     val last = runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
@@ -434,9 +600,11 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    // Full-route tab: fit the complete planned/active trail in the map view.
-    LaunchedEffect(mapRef, styleLoaded, routeTab, navUi.route, navUi.plannedRoutes, navUi.selectedRouteIndex, navUi.currentRouteId) {
-        if (routeTab != "ROTA") return@LaunchedEffect
+    // Full-route framing for the route overview screen and for a planned (not yet active) route on the map.
+    LaunchedEffect(mapRef, styleLoaded, displayMode, navUi.active, navUi.route, navUi.plannedRoutes, navUi.selectedRouteIndex, navUi.currentRouteId) {
+        if (!styleLoaded) return@LaunchedEffect
+        val showFullRoute = displayMode == MapDisplayMode.ROUTE_OVERVIEW || (!navUi.active && hasRouteForMap)
+        if (!showFullRoute) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex) ?: return@LaunchedEffect
         if (route.geometry.size < 2) return@LaunchedEffect
@@ -446,25 +614,26 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 70), 500)
         }
     }
+
     // Close navigation view: follow the vehicle, orient by compass or movement, 2D/3D tilt.
     LaunchedEffect(
-        mapRef, styleLoaded, routeTab, navUi.active, navUi.selectedRouteIndex, selectedRouteForMap,
-        navUi.progress?.progressMeters, navUi.vehicleBearingDegrees, is3D, compassOrientation, followMovement, compassHeading,
+        mapRef, styleLoaded, displayMode, navUi.active, navUi.selectedRouteIndex, selectedRouteForMap,
+        navUi.progress?.progressMeters, navUi.vehicleBearingDegrees, cameraPreferences, compassHeading,
     ) {
-        if (routeTab != "NAV") return@LaunchedEffect
+        if (displayMode != MapDisplayMode.MAP || !navUi.active) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = selectedRouteForMap ?: return@LaunchedEffect
         if (route.geometry.size < 2) return@LaunchedEffect
-        val progressMeters = if (navUi.active) (navUi.progress?.progressMeters ?: 0.0) else 0.0
+        val progressMeters = navUi.progress?.progressMeters ?: 0.0
         val target = runCatching { Polyline.pointAt(route.geometry, progressMeters) }.getOrNull()
             ?: route.geometry.firstOrNull() ?: return@LaunchedEffect
         val bearing = when {
-            compassOrientation -> compassHeading ?: movementBearing
-            followMovement -> movementBearing
+            cameraPreferences.compassOrientation -> compassHeading ?: movementBearing
+            cameraPreferences.followMovement -> movementBearing
             else -> 0f
         }
-        val tilt = if (is3D) 50f else 0f
-        val zoom = if (navUi.active) { if (is3D) 16.8 else 17.4 } else 15.5
+        val tilt = if (cameraPreferences.is3D) 50f else 0f
+        val zoom = if (cameraPreferences.is3D) 16.8 else 17.4
         runCatching {
             val position = CameraPosition.Builder()
                 .target(LatLng(target.latitude, target.longitude))
@@ -476,244 +645,602 @@ fun NavigationScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
         }
     }
 
+    val attribution = if (useLocalBasemap) {
+        "© OpenStreetMap contributors · ODbL 1.0 · Offline: ${nationalRegion?.name ?: "pacote nacional"}"
+    } else {
+        "© OpenStreetMap contributors · Dados ODbL 1.0 · MapLibre" + if (styleLoaded) "" else " (base indisponível)"
+    }
+
     val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        if (mapView != null && !mapFailed) {
-            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
-        } else {
-            Box(
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
+    if (displayMode == MapDisplayMode.ROUTE_OVERVIEW) {
+        Column(modifier = modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(0.38f).fillMaxWidth()) {
+                MapCanvas(mapView, mapFailed, Modifier.fillMaxSize())
+                MapAttribution(attribution, Modifier.align(Alignment.BottomStart).padding(8.dp))
+            }
+            Column(
+                modifier = Modifier.weight(0.62f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    "O mapa não está disponível neste dispositivo. A pesquisa e o cálculo de rotas continuam disponíveis.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(24.dp),
+                val devInfo = if (settings.developerMode && (settings.simulationEnabled || settings.mockObdEnabled)) {
+                    "Amostras ${samples.size} · RPM ${samples[ParameterId.ENGINE_RPM]?.value?.let { formatNumber(it, 0) } ?: "—"} · carga ${samples[ParameterId.ENGINE_LOAD]?.value?.let { formatNumber(it, 0) } ?: "—"} %"
+                } else null
+                RouteOverviewContent(
+                    vm = vm,
+                    navUi = navUi,
+                    settings = settings,
+                    onOpenMap = onOpenMap,
+                    simulation = simulation,
+                    developerInfo = devInfo,
                 )
             }
         }
-        Column(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(10.dp).widthIn(max = 560.dp)
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.93f), RoundedCornerShape(16.dp))
-                    .padding(12.dp).heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        return
+    }
+
+    // ------------------------------------------------------------------ clean map surface + customizable HUD
+    Box(modifier = modifier.fillMaxSize()) {
+        MapCanvas(mapView, mapFailed, Modifier.fillMaxSize())
+
+        val noRouteYet = navUi.plannedRoutes.isEmpty() && navUi.route == null && !navUi.planning
+        val showSearchOverlay = MapOverlayElements.SEARCH in overlayKeys && !navUi.active
+
+        // Top overlay: floating menu, destination search (only without a planned/active route) and optional badges.
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!styleLoaded) {
-                    Text(if (mapError) "Não foi possível carregar o estilo do mapa. A navegação e a análise continuam a funcionar." else "A carregar o mapa base… (sem Internet os tiles podem não carregar; a análise da rota continua disponível)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (hasRouteForMap) {
-                    TabRow(selectedTabIndex = if (routeTab == "NAV") 0 else 1, modifier = Modifier.fillMaxWidth()) {
-                        Tab(selected = routeTab == "NAV", onClick = { routeTab = "NAV" }, text = { Text("Navegação") })
-                        Tab(selected = routeTab == "ROTA", onClick = { routeTab = "ROTA" }, text = { Text("Rota completa") })
+                Surface(
+                    onClick = onOpenMenu,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 2.dp,
+                ) {
+                    Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Menu, contentDescription = "Menu")
                     }
                 }
-                if (settings.rallyMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StatusBadge("RALLY MODE", Color(0xFFB300))
-                        Text(
-                            if (useLocalBasemap) "Caminhos de terra preferidos · mapa: ${nationalRegion?.name ?: "offline"}"
-                            else "Caminhos de terra preferidos · requer mapas offline com trilhos",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                if (showSearchOverlay) {
+                    if (searchExpanded) {
+                        MapSearchField(
+                            vm = vm,
+                            query = query,
+                            onQueryChange = { query = it },
+                            searching = searching,
+                            onCollapse = {
+                                searchExpanded = false
+                                query = ""
+                                vm.clearSearch()
+                            },
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                    Text("Rally mode escolhe caminhos de terra sempre que possível; confirme sempre as condições, a transitabilidade e a legalidade dos trilhos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (!navUi.active) {
-                    val showSearchBar = navUi.plannedRoutes.isEmpty() || searchExpanded
-                    if (showSearchBar) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Pesquisar destino") }, modifier = Modifier.weight(1f), singleLine = true)
-                            Button(onClick = { vm.search(query) }, enabled = query.isNotBlank() && !searching) { Text(if (searching) "…" else "Procurar") }
-                        }
-                        if (searchResults.isNotEmpty()) {
-                            searchResults.forEach { place ->
-                                TextButton(onClick = { searchExpanded = false; vm.planRoute(place) }) { Text(place.displayName.take(110), style = MaterialTheme.typography.bodyLarge) }
+                    } else {
+                        Surface(
+                            onClick = { searchExpanded = true },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shadowElevation = 2.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("Pesquisar", style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        Text("Toque longamente no mapa para escolher um destino, ou pesquise acima. © OpenStreetMap contributors.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Destino: ${navUi.destinationName ?: "escolhido"}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { searchExpanded = true }) { Text("Novo destino") }
+                    }
+                }
+            }
+            if (showSearchOverlay && searchExpanded && searchResults.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth().padding(start = 54.dp).heightIn(max = 260.dp),
+                ) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        searchResults.forEach { place ->
+                            TextButton(
+                                onClick = {
+                                    query = ""
+                                    searchExpanded = false
+                                    vm.clearSearch()
+                                    vm.planRoute(place)
+                                    onOpenRouteOverview()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    place.displayName.take(110),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
-                    if (!hasLocation && !(settings.developerMode && settings.simulationEnabled)) {
-                        Button(onClick = { permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }) { Text("Conceder permissão de localização") }
-                    }
-                    if (navUi.planning) Text("A calcular a rota…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
-                    navUi.error?.let { error ->
-                        Text(error, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (!styleLoaded) {
+                MapHudChip(
+                    if (mapError) "Mapa base indisponível — navegação e análise continuam a funcionar."
+                    else "A carregar o mapa base…",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (navUi.planning) {
+                MapHudChip("A calcular a rota…", color = MaterialTheme.colorScheme.primary)
+            }
+            navUi.error?.let { error ->
+                MapHudSurface(Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
                         TextButton(onClick = { vm.nav.clearError() }) { Text("Fechar") }
                     }
-                    val planned = navUi.plannedRoutes
-                    if (planned.isNotEmpty()) {
-                        val ranking = navUi.routeRanking
-                        val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            planned.forEachIndexed { i, r ->
-                                FilterChip(selected = navUi.selectedRouteIndex == i, onClick = { vm.selectRoute(i) }, label = { Text("Rota ${i + 1}${if (i == recommendedIndex) " ★" else ""} · ${formatDistance(r.distanceMeters)} · ${formatDuration(r.durationSeconds)}") })
-                            }
+                }
+            }
+            if (!hasLocation && noRouteYet && !(settings.developerMode && settings.simulationEnabled)) {
+                MapHudSurface {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Localização necessária", style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = {
+                            permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        }) { Text("Conceder") }
+                    }
+                }
+            }
+            if (settings.rallyMode && MapOverlayElements.RALLY in overlayKeys) {
+                MapHudSurface {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge("RALLY MODE", Color(0xFFB300))
+                        Text(
+                            if (useLocalBasemap) "Mapa: ${nationalRegion?.name ?: "offline"}" else "Caminhos de terra preferidos",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+            if (navUi.active || selectedRouteForMap != null) {
+                val badges = buildList {
+                    if (MapOverlayElements.DESTINATION in overlayKeys) {
+                        add("Destino: ${navUi.destinationName ?: "—"}" to MaterialTheme.colorScheme.primary)
+                    }
+                    if (MapOverlayElements.STATUS in overlayKeys && navUi.active) {
+                        add(
+                            (if (navUi.simulation) "SIMULAÇÃO" else if (navUi.offlineMode) "OFFLINE" else "NAVEGAÇÃO") to
+                                if (navUi.simulation) Amber else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (MapOverlayElements.PROFILE in overlayKeys && navUi.profileName.isNotBlank()) {
+                        add("Perfil: ${navUi.profileName}" to MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (badges.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        badges.forEach { (text, color) -> MapHudChip(text, color = color) }
+                    }
+                }
+            }
+            if (navUi.active && MapOverlayElements.MANEUVER in overlayKeys) {
+                val progress = navUi.progress
+                MapHudSurface(Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        progress?.distanceToNextManeuverMeters?.let { distance ->
+                            Text(formatDistance(distance), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         }
-                        val selected = planned.getOrNull(navUi.selectedRouteIndex)
-                        if (selected != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                StatusBadge(if (navUi.offlineRouteUsed) "Rota offline (grafo local)" else "Rota online (${selected.providerId})", if (navUi.offlineRouteUsed) Color(0xFF39D98A) else MaterialTheme.colorScheme.primary)
-                                StatusBadge("${selected.steps.size} manobras", MaterialTheme.colorScheme.primary)
-                                if (selected.rallyMode) StatusBadge("Rally: caminhos de terra", Color(0xFFB300))
-                            }
-                            if (ranking != null) {
-                                val selectedScore = ranking.ranked.firstOrNull { it.routeId == "plan-${navUi.selectedRouteIndex}" }
-                                val recommended = ranking.ranked.firstOrNull()
-                                if (recommended != null) {
-                                    StatusBadge("Rota recomendada pela análise: ${recommended.label} ★", Color(0xFF39D98A))
-                                    Text(ranking.explanationPt, style = MaterialTheme.typography.bodyLarge)
-                                    selectedScore?.let { sc ->
-                                        val b = sc.breakdown
-                                        Text(
-                                            "Rota ${navUi.selectedRouteIndex + 1}: segurança ${(b.safety * 100).roundToInt()}% · conforto ${(b.comfort * 100).roundToInt()}% · eficiência ${(b.efficiency * 100).roundToInt()}% · tempo ${(b.time * 100).roundToInt()}% · dados ${(b.dataConfidence * 100).roundToInt()}% · ambiente ${(b.environmentalFit * 100).roundToInt()}%",
-                                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        if (sc.badgesPt.isNotEmpty()) Text("Destaques: ${sc.badgesPt.joinToString(" · ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                                        if (sc.warningsPt.isNotEmpty()) Text("Avisos: ${sc.warningsPt.joinToString(" ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Text(ranking.advisoryDisclaimerPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { vm.startNavigation() }, enabled = !navUi.analyzing) { Text(if (navUi.analyzing) "A analisar a estrada…" else "Iniciar navegação") }
-                                OutlinedButton(onClick = { vm.planRouteToCurrentMapCenter(GeoPoint(38.7223, -9.1393), "Lisboa (centro)") }) { Text("Exemplo: Lisboa") }
-                            }
-                            Text("Ao iniciar, a aplicação analisa a geometria da estrada, classifica cada curva, identifica perigos e prepara os anúncios de voz. A rota fica guardada com um instantâneo offline.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Text(
+                            progress?.nextManeuver?.instruction ?: "Siga em frente",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
-                    navUi.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
-                } else {
-                    val snapshot = navUi.snapshot
-                    val progress = navUi.progress
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StatusBadge(if (navUi.simulation) "SIMULAÇÃO" else if (navUi.offlineMode) "OFFLINE" else "NAVEGAÇÃO", if (navUi.simulation) Color(0xFFB300) else MaterialTheme.colorScheme.primary)
-                        Text(navUi.destinationName ?: "Destino", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Bottom overlay: optional live alerts, customizable metric tiles, compact camera controls and attribution.
+        val activeRoute = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
+        val remainingMeters = if (navUi.active) navUi.progress?.distanceRemainingMeters ?: activeRoute?.distanceMeters else activeRoute?.distanceMeters
+        val remainingSeconds = activeRoute?.let { route ->
+            if (navUi.active && navUi.progress != null) {
+                val fraction = (navUi.progress!!.distanceRemainingMeters / route.distanceMeters.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                route.durationSeconds * fraction
+            } else route.durationSeconds
+        }
+        val etaMillis = remainingSeconds?.let { System.currentTimeMillis() + (it * 1000).toLong() }
+        val speedLimit = if (navUi.active || activeRoute != null) {
+            navUi.analysis?.speedLimitAt(navUi.progress?.progressMeters ?: 0.0)
+        } else null
+        val showMetrics = remainingMeters != null || speedLimit != null ||
+            (MapOverlayElements.SPEED in overlayKeys && speedState.activeSpeedKmh != null)
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (navUi.active) {
+                val progress = navUi.progress
+                val snapshot = navUi.snapshot
+                if (MapOverlayElements.GPS in overlayKeys) {
+                    if (progress?.gpsLost == true) {
+                        MapHudChip("Sinal GPS perdido — posição estimada ao longo da rota.", color = MaterialTheme.colorScheme.error)
                     }
-                    Text(
-                        progress?.nextManeuver?.let { m -> (progress.distanceToNextManeuverMeters?.let { formatDistance(it) + " · " } ?: "") + m.instruction } ?: "Siga em frente",
-                        style = MaterialTheme.typography.headlineMedium,
-                    )
-                    if (progress?.gpsLost == true) Text("Sinal GPS perdido — posição estimada ao longo da rota.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
-                    if (progress?.status == com.roadcopilot.navigation.MatchStatus.OFF_ROUTE) Text("Fora da rota — a recalcular…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${formatNumber(speedState.activeSpeedKmh, 0)} km/h", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        navUi.analysis?.let { a -> progress?.let { p -> a.speedLimitAt(p.progressMeters) } }?.let { Text("Limite $it", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary) }
-                        Text(speedState.activeSource.name.lowercase().replace("none", "sem fonte"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (progress?.status == com.roadcopilot.navigation.MatchStatus.OFF_ROUTE) {
+                        MapHudChip("Fora da rota — a recalcular…", color = MaterialTheme.colorScheme.error)
                     }
-                    val curve = snapshot.nextCurve
-                    Text(
-                        curve?.let { "Próxima curva: ${curveCategoryLabel(it.category).lowercase()} à ${if (it.direction == com.roadcopilot.curve.CurveDirection.RIGHT) "direita" else "esquerda"} em ${if (it.insideCurve) "agora" else formatDistance(it.distanceToEntryMeters)} · raio ${formatNumber(it.minRadiusMeters, 0)} m" } ?: "Sem curvas próximas",
-                        style = MaterialTheme.typography.bodyLarge, color = Color(0xFFFFB300),
-                    )
-                    snapshot.nextHazard?.let { h ->
-                        Text("Próximo perigo: ${h.type.name.replace('_', ' ').lowercase()} em ${formatDistance(h.distanceMeters)} (${if (h.explicitlyMapped) "mapeado no OSM" else "inferido"})", style = MaterialTheme.typography.bodyLarge, color = Color(0xFFFF7A7A))
+                }
+                if (MapOverlayElements.CURVE in overlayKeys) {
+                    snapshot.nextCurve?.let { curve ->
+                        MapHudChip(
+                            "Próxima curva: ${curveCategoryLabel(curve.category).lowercase()} à ${if (curve.direction == com.roadcopilot.curve.CurveDirection.RIGHT) "direita" else "esquerda"} em ${if (curve.insideCurve) "agora" else formatDistance(curve.distanceToEntryMeters)} · raio ${formatNumber(curve.minRadiusMeters, 0)} m",
+                            color = Amber,
+                        )
                     }
-                    snapshot.lastAnnouncementText?.let { Text("🔊 $it", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary) }
+                }
+                if (MapOverlayElements.HAZARD in overlayKeys) {
+                    snapshot.nextHazard?.let { hazard ->
+                        MapHudChip(
+                            "Próximo perigo: ${hazard.type.name.replace('_', ' ').lowercase()} em ${formatDistance(hazard.distanceMeters)} (${if (hazard.explicitlyMapped) "mapeado no OSM" else "inferido"})",
+                            color = Color(0xFFFF7A7A),
+                        )
+                    }
+                }
+                if (MapOverlayElements.VOICE in overlayKeys) {
+                    snapshot.lastAnnouncementText?.let { announcement ->
+                        MapHudChip("🔊 $announcement", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                if (MapOverlayElements.INTELLIGENCE in overlayKeys) {
                     val live = intelligenceLive
                     if (live.active && live.confidence != null) {
                         val conf = live.confidence!!
                         val confColor = when (conf.level) {
-                            com.roadcopilot.intelligence.ConfidenceLevel.HIGH -> Color(0xFF39D98A)
-                            com.roadcopilot.intelligence.ConfidenceLevel.MEDIUM -> Color(0xFFFFB300)
-                            else -> Color(0xFFFF5A5F)
+                            com.roadcopilot.intelligence.ConfidenceLevel.HIGH -> Success
+                            com.roadcopilot.intelligence.ConfidenceLevel.MEDIUM -> Amber
+                            else -> Danger
                         }
-                        StatusBadge("Confiança dos dados ${(conf.overall * 100).roundToInt()}% (${conf.level.name.lowercase()})", confColor)
-                        live.context?.let { ctx -> Text(ctx.summaryPt, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary) }
-                        live.lookAhead?.primary?.let { primary ->
-                            if (primary.curveCount > 0 || primary.recommendations.isNotEmpty()) {
-                                val firstAdvice = primary.recommendations.firstOrNull()?.textPt
-                                Text(
-                                    "Previsão (${formatDistance(primary.horizonMeters)}): ${primary.curveCount} curva(s), cenário ${primary.scenarioType.name.lowercase().replace('_', ' ')}" +
-                                        (if (primary.minSpeedLimitKph != null) " · limite legal ${formatNumber(primary.minSpeedLimitKph, 0)} km/h" else "") +
-                                        (firstAdvice?.let { " — $it" } ?: ""),
-                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                        MapHudSurface(Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                StatusBadge("Confiança dos dados ${(conf.overall * 100).roundToInt()}% (${conf.level.name.lowercase()})", confColor)
+                                live.context?.let { ctx ->
+                                    Text(ctx.summaryPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                                }
+                                live.lookAhead?.primary?.let { primary ->
+                                    if (primary.curveCount > 0 || primary.recommendations.isNotEmpty()) {
+                                        val firstAdvice = primary.recommendations.firstOrNull()?.textPt
+                                        Text(
+                                            "Previsão (${formatDistance(primary.horizonMeters)}): ${primary.curveCount} curva(s), cenário ${primary.scenarioType.name.lowercase().replace('_', ' ')}" +
+                                                (if (primary.minSpeedLimitKph != null) " · limite legal ${formatNumber(primary.minSpeedLimitKph, 0)} km/h" else "") +
+                                                (firstAdvice?.let { " — $it" } ?: ""),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
+                                live.environmental?.hazards?.takeIf { it.isNotEmpty() }?.let { hazards ->
+                                    Text(
+                                        "Riscos ambientais: " + hazards.take(2).joinToString("; ") { "${it.titlePt} (${it.status.name.lowercase()}, ${it.severity.lowercase()}, confiança ${(it.confidence * 100).roundToInt()}%)" },
+                                        style = MaterialTheme.typography.bodyMedium, color = Amber,
+                                    )
+                                }
+                                live.memorySuggestions.firstOrNull()?.let { s ->
+                                    Text(s.textPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                live.weatherFreshness.takeIf { it != com.roadcopilot.intelligence.WeatherFreshness.FRESH }?.let { freshness ->
+                                    Text(
+                                        if (freshness == com.roadcopilot.intelligence.WeatherFreshness.STALE) "Meteorologia em cache/desatualizada; confiança reduzida." else "Sem meteorologia atual; análise geométrica e de infraestrutura ativa.",
+                                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
-                        live.environmental?.hazards?.takeIf { it.isNotEmpty() }?.let { hazards ->
-                            Text(
-                                "Riscos ambientais: " + hazards.take(2).joinToString("; ") { "${it.titlePt} (${it.status.name.lowercase()}, ${it.severity.lowercase()}, confiança ${(it.confidence * 100).roundToInt()}%)" },
-                                style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFFB300),
-                            )
-                        }
-                        live.memorySuggestions.firstOrNull()?.let { s -> Text(s.textPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        live.weatherFreshness.takeIf { it != com.roadcopilot.intelligence.WeatherFreshness.FRESH }?.let { freshness ->
-                            Text(
-                                if (freshness == com.roadcopilot.intelligence.WeatherFreshness.STALE) "Meteorologia em cache/desatualizada; confiança reduzida." else "Sem meteorologia atual; análise geométrica e de infraestrutura ativa.",
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    InfoRow("Restante", "${formatDistance(progress?.distanceRemainingMeters)} · ${formatDuration(navUi.route?.let { r -> progress?.let { p -> r.durationSeconds * (p.distanceRemainingMeters / r.distanceMeters.coerceAtLeast(1.0)) } })} · ETA ${navUi.route?.let { r -> progress?.let { p -> formatClock(System.currentTimeMillis() + ((r.durationSeconds * (p.distanceRemainingMeters / r.distanceMeters.coerceAtLeast(1.0))) * 1000).toLong()) } } ?: "—"}")
-                    InfoRow("Perfil", navUi.profileName)
-                    navUi.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.stopNavigation() }) { Text("Terminar navegação") }
-                        OutlinedButton(onClick = { vm.nav.stopNavigation() }) { Text("Parar (mesmo)") }
-                    }
-                    snapshot.lastAnnouncementText?.let { } // keep compiler happy about smart casts
-                }
-                // Developer simulation panel.
-                if (settings.developerMode && (settings.simulationEnabled || settings.mockObdEnabled)) {
-                    Text("Painel de programador — simulação", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    if (simulation || settings.mockObdEnabled) {
-                        StatusBadge("DADOS SIMULADOS — não provêm de um veículo real", Color(0xFFB300))
-                    }
-                    if (settings.simulationEnabled) {
-                        Text("Velocidade simulada: ${formatNumber(settings.simulatedSpeedKmh, 0)} km/h${if (navUi.active) " (ativa)" else ""}", style = MaterialTheme.typography.bodyLarge)
-                        Slider(value = settings.simulatedSpeedKmh.toFloat(), onValueChange = { vm.updateSimulatedSpeed(it.toDouble()) }, valueRange = 0f..150f)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Switch(checked = settings.simulationGpsDropout, onCheckedChange = { v -> vm.updateSettings { it.copy(simulationGpsDropout = v) } })
-                            Text("Simular perda de GPS", style = MaterialTheme.typography.bodyLarge)
-                        }
-                        if (!navUi.active) Text("A simulação percorre a rota planeada quando inicia a navegação. Sem rota planeada, escolha um destino acima.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        InfoRow("Amostras recebidas", "${samples.size} · RPM ${samples[ParameterId.ENGINE_RPM]?.value?.let { formatNumber(it, 0) } ?: "—"} · carga ${samples[ParameterId.ENGINE_LOAD]?.value?.let { formatNumber(it, 0) } ?: "—"} %")
                     }
                 }
             }
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (hasRouteForMap) {
-                    Row(
-                        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 6.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilterChip(selected = !is3D, onClick = { is3D = false }, label = { Text("2D") })
-                        FilterChip(selected = is3D, onClick = { is3D = true }, label = { Text("3D") })
-                        FilterChip(
-                            selected = compassOrientation,
-                            onClick = {
-                                compassOrientation = !compassOrientation
-                                if (compassOrientation) followMovement = false
-                            },
-                            label = { Text("Bússola") },
+            if (showMetrics) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (MapOverlayElements.DISTANCE in overlayKeys && remainingMeters != null) {
+                        MapMetricTile("Restante", formatDistance(remainingMeters))
+                    }
+                    if (MapOverlayElements.DURATION in overlayKeys && remainingSeconds != null) {
+                        MapMetricTile("Tempo", formatDuration(remainingSeconds))
+                    }
+                    if (MapOverlayElements.SPEED_LIMIT in overlayKeys && speedLimit != null) {
+                        MapMetricTile("Limite", "${formatNumber(speedLimit, 0)} km/h", accent = MaterialTheme.colorScheme.primary)
+                    }
+                    if (MapOverlayElements.SPEED in overlayKeys && speedState.activeSpeedKmh != null) {
+                        MapMetricTile("Velocidade", "${formatNumber(speedState.activeSpeedKmh, 0)} km/h")
+                    }
+                    if (MapOverlayElements.ETA in overlayKeys && etaMillis != null) {
+                        MapMetricTile("Chegada", formatClock(etaMillis))
+                    }
+                }
+            }
+            if (navUi.active && MapOverlayElements.CAMERA_CONTROLS in overlayKeys) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HudToggle("2D", !cameraPreferences.is3D) {
+                        onCameraPreferencesChange(cameraPreferences.copy(is3D = false))
+                    }
+                    HudToggle("3D", cameraPreferences.is3D) {
+                        onCameraPreferencesChange(cameraPreferences.copy(is3D = true))
+                    }
+                    HudToggle("Bússola", cameraPreferences.compassOrientation) {
+                        val next = !cameraPreferences.compassOrientation
+                        onCameraPreferencesChange(
+                            cameraPreferences.copy(
+                                compassOrientation = next,
+                                followMovement = if (next) false else cameraPreferences.followMovement,
+                            ),
                         )
-                        FilterChip(
-                            selected = followMovement,
-                            onClick = {
-                                followMovement = !followMovement
-                                if (followMovement) compassOrientation = false
-                            },
-                            label = { Text("Movimento") },
+                    }
+                    HudToggle("Movimento", cameraPreferences.followMovement) {
+                        val next = !cameraPreferences.followMovement
+                        onCameraPreferencesChange(
+                            cameraPreferences.copy(
+                                followMovement = next,
+                                compassOrientation = if (next) false else cameraPreferences.compassOrientation,
+                            ),
                         )
                     }
                 }
             }
-            AttributionFooter(
-                if (useLocalBasemap) "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa base offline: ${nationalRegion?.name ?: "pacote nacional"} (Natural Earth + OSM)"
-                else "© OpenStreetMap contributors · Dados ODbL 1.0 · Mapa: MapLibre" + if (styleLoaded) "" else " (base indisponível)",
+            MapAttribution(attribution)
+        }
+    }
+}
+
+@Composable
+private fun MapSearchField(
+    vm: AppViewModel,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searching: Boolean,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier,
+        singleLine = true,
+        placeholder = { Text("Pesquisar destino") },
+        shape = RoundedCornerShape(24.dp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank() && !searching) vm.search(query) }),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+        ),
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (searching) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    IconButton(onClick = { if (query.isNotBlank()) vm.search(query) }, enabled = query.isNotBlank()) {
+                        Icon(Icons.Default.Search, contentDescription = "Procurar")
+                    }
+                }
+                IconButton(onClick = onCollapse) {
+                    Icon(Icons.Default.Close, contentDescription = "Fechar pesquisa")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun RouteOverviewContent(
+    vm: AppViewModel,
+    navUi: NavigationUiState,
+    settings: AppSettings,
+    onOpenMap: () -> Unit,
+    simulation: Boolean,
+    developerInfo: String?,
+) {
+    navUi.error?.let { error ->
+        SectionCard(title = null) {
+            Text(error, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { vm.nav.clearError() }) { Text("Fechar") }
+        }
+    }
+    if (navUi.planning) {
+        SectionCard(title = "Rota completa") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text("A calcular a rota…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+    val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
+    if (route == null) {
+        if (!navUi.planning) {
+            SectionCard(title = "Sem rota planeada") {
+                Text(
+                    "Pesquise um destino no mapa ou toque longamente no mapa para planear uma rota. Também pode abrir uma rota de exemplo.",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenMap) { Text("Abrir mapa") }
+                    OutlinedButton(onClick = { vm.planRouteToCurrentMapCenter(GeoPoint(38.7223, -9.1393), "Lisboa (centro)") }) { Text("Exemplo: Lisboa") }
+                }
+            }
+        }
+        return
+    }
+
+    val progress = navUi.progress
+    val remainingSeconds = if (navUi.active && progress != null) {
+        route.durationSeconds * (progress.distanceRemainingMeters / route.distanceMeters.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+    } else route.durationSeconds
+    val etaMillis = System.currentTimeMillis() + (remainingSeconds * 1000).toLong()
+
+    SectionCard(title = navUi.destinationName ?: "Rota completa") {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            StatusBadge(if (navUi.active) "NAVEGAÇÃO ATIVA" else "ROTA PLANEADA", if (navUi.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (simulation) StatusBadge("SIMULAÇÃO", Amber)
+            StatusBadge(
+                if (navUi.offlineRouteUsed) "Rota offline (grafo local)" else "Rota online (${route.providerId})",
+                if (navUi.offlineRouteUsed) Success else MaterialTheme.colorScheme.primary,
+            )
+            if (route.rallyMode) StatusBadge("Rally: caminhos de terra", Color(0xFFB300))
+            StatusBadge("${route.steps.size} manobras", MaterialTheme.colorScheme.primary)
+        }
+        InfoRow("Distância total", formatDistance(route.distanceMeters))
+        InfoRow("Duração estimada", formatDuration(route.durationSeconds))
+        if (navUi.active) {
+            InfoRow("Distância restante", formatDistance(progress?.distanceRemainingMeters), emphasize = true)
+            InfoRow("Tempo restante", formatDuration(remainingSeconds))
+            InfoRow("Chegada estimada", formatClock(etaMillis))
+        }
+        InfoRow("Perfil de condução", navUi.profileName.ifBlank { "—" })
+        navUi.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+        if (navUi.active && progress?.gpsLost == true) {
+            Text("Sinal GPS perdido — posição estimada ao longo da rota.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+        }
+        if (navUi.active && progress?.status == com.roadcopilot.navigation.MatchStatus.OFF_ROUTE) {
+            Text("Fora da rota — a recalcular…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+        }
+    }
+
+    val planned = navUi.plannedRoutes
+    if (planned.isNotEmpty()) {
+        SectionCard(title = "Alternativas de rota") {
+            val ranking = navUi.routeRanking
+            val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                planned.forEachIndexed { i, r ->
+                    FilterChip(
+                        selected = navUi.selectedRouteIndex == i,
+                        onClick = { vm.selectRoute(i) },
+                        label = { Text("Rota ${i + 1}${if (i == recommendedIndex) " ★" else ""} · ${formatDistance(r.distanceMeters)} · ${formatDuration(r.durationSeconds)}") },
+                    )
+                }
+            }
+            if (ranking != null) {
+                val selectedScore = ranking.ranked.firstOrNull { it.routeId == "plan-${navUi.selectedRouteIndex}" }
+                val recommended = ranking.ranked.firstOrNull()
+                if (recommended != null) {
+                    StatusBadge("Rota recomendada pela análise: ${recommended.label} ★", Success)
+                    Text(ranking.explanationPt, style = MaterialTheme.typography.bodyLarge)
+                    selectedScore?.let { sc ->
+                        val b = sc.breakdown
+                        Text(
+                            "Rota ${navUi.selectedRouteIndex + 1}: segurança ${(b.safety * 100).roundToInt()}% · conforto ${(b.comfort * 100).roundToInt()}% · eficiência ${(b.efficiency * 100).roundToInt()}% · tempo ${(b.time * 100).roundToInt()}% · dados ${(b.dataConfidence * 100).roundToInt()}% · ambiente ${(b.environmentalFit * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (sc.badgesPt.isNotEmpty()) Text("Destaques: ${sc.badgesPt.joinToString(" · ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        if (sc.warningsPt.isNotEmpty()) Text("Avisos: ${sc.warningsPt.joinToString(" ")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(ranking.advisoryDisclaimerPt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (navUi.active) {
+            OutlinedButton(onClick = { vm.stopNavigation() }) { Text("Terminar navegação") }
+            OutlinedButton(onClick = { vm.nav.stopNavigation() }) { Text("Parar (mesmo)") }
+        } else {
+            Button(
+                onClick = {
+                    vm.startNavigation()
+                    onOpenMap()
+                },
+                enabled = !navUi.analyzing,
+            ) { Text(if (navUi.analyzing) "A analisar a estrada…" else "Iniciar navegação") }
+            OutlinedButton(onClick = onOpenMap) { Text("Novo destino no mapa") }
+        }
+    }
+    if (!navUi.active) {
+        Text(
+            "Ao iniciar, a aplicação analisa a geometria da estrada, classifica cada curva, identifica perigos e prepara os anúncios de voz. A rota fica guardada com um instantâneo offline.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    SectionCard(title = "Itinerário completo") {
+        if (route.steps.isEmpty()) {
+            Text("Sem indicações detalhadas para esta rota.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            route.steps.forEachIndexed { index, step ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${index + 1}.", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(step.instruction, style = MaterialTheme.typography.bodyLarge)
+                        val meta = listOfNotNull(
+                            step.roadName?.takeIf { it.isNotBlank() },
+                            formatDistance(step.distanceMeters),
+                            formatDuration(step.durationSeconds),
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(meta, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (index != route.steps.lastIndex) HorizontalDivider()
+            }
+        }
+    }
+
+    if (developerInfo != null) {
+        SectionCard(title = "Programador — simulação") {
+            StatusBadge("DADOS SIMULADOS — não provêm de um veículo real", Amber)
+            Text(developerInfo, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Os ajustes de simulação estão em Definições → Modo de programador e simulação.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
+

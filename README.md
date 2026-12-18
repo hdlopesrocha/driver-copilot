@@ -66,15 +66,20 @@ by the user before installation.
 
 ## Main features (implemented)
 
-- **Map-first OpenStreetMap navigation**: the main app screen is the full-screen MapLibre map. With
-  no route it shows a compact destination search bar (or long-press on the map); once a route exists,
-  a tab switches between `Navegação` (close real-time follow view) and `Rota completa` (entire trail
-  framed). Active navigation shows position-dependent maneuver/curve/hazard/voice warnings in real
-  time and offers 2D/3D tilt plus orientation controls: device compass (`Bússola`), heading-up aligned
-  with movement (`Movimento`) or north-up. Nominatim explicit search, OSRM and Valhalla providers,
-  alternatives, avoid preferences, GPS tracking, confidence-based map matching, off-route detection
-  and recalculation (including offline recalculation from downloaded graphs or the active/saved
-  route's captured OSM corridor), and route snapshots for offline reuse.
+- **Clean map-first OpenStreetMap navigation**: the main app screen is the clean full-screen MapLibre
+  map (`Mapa` in the menu). With no route it shows a compact destination search bar (or long-press on
+  the map). The menu separates `Mapa` (live close follow view) from `Rota completa` (full-route
+  overview with alternatives, ranking and turn-by-turn itinerary) instead of placing tabs over the
+  map. Active navigation shows position-dependent warnings in real time; by default the clean HUD
+  keeps only remaining distance, speed limit, current speed and ETA, plus compact 2D/3D, compass
+  (`Bússola`) and movement-aligned (`Movimento`) camera controls. Every map overlay can be customized
+  in Settings → *Mapa — elementos sobrepostos* (17 options including maneuvers, destination, status,
+  duration, next curve, next hazard, voice announcement, GPS/off-route, predictive intelligence,
+  profile, Rally mode and camera controls), with clean-default/show-all/clear presets. Nominatim
+  explicit search, OSRM and Valhalla providers, alternatives, avoid preferences, GPS tracking,
+  confidence-based map matching, off-route detection and recalculation (including offline
+  recalculation from downloaded graphs or the active/saved route's captured OSM corridor), and route
+  snapshots for offline reuse.
 - **Road geometry engine**: resampling, Savitzky–Golay smoothing, signed curvature (heading derivative +
   Menger circumcircle cross-check), segmentation, five-level classification (very slight → very
   sharp), hairpins, tightening/opening/compound shapes, S-curves, reverse curves, consecutive sharp

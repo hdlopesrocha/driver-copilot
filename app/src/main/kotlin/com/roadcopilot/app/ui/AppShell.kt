@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,8 +19,9 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DirectionsCar
-import androidx.compose.material.icons.outlined.Navigation
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
@@ -31,6 +34,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -56,7 +60,8 @@ import com.roadcopilot.design.RoadCopilotTheme
 import kotlinx.coroutines.launch
 
 enum class AppSection(val label: String, val icon: ImageVector) {
-    NAVIGATION("Navegação", Icons.Outlined.Navigation),
+    MAP("Mapa", Icons.Outlined.Map),
+    ROUTE_OVERVIEW("Rota completa", Icons.Outlined.Route),
     DASHBOARD("Painel de condução", Icons.Outlined.Speed),
     COPILOT("Road Copilot", Icons.Outlined.RecordVoiceOver),
     INTELLIGENCE("Inteligência", Icons.Outlined.AutoAwesome),
@@ -72,7 +77,11 @@ enum class AppSection(val label: String, val icon: ImageVector) {
 fun RoadCopilotRoot(vm: AppViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     RoadCopilotTheme(themeMode = settings.themeMode, nightHighContrast = settings.nightHighContrast) {
-        var section by rememberSaveable { mutableStateOf(AppSection.NAVIGATION) }
+        var section by rememberSaveable { mutableStateOf(AppSection.MAP) }
+        // Camera preferences survive section changes (Mapa <-> Rota completa) during the session.
+        var mapIs3D by rememberSaveable { mutableStateOf(false) }
+        var mapCompassOrientation by rememberSaveable { mutableStateOf(false) }
+        var mapFollowMovement by rememberSaveable { mutableStateOf(true) }
         // Never capture the initial default AppSettings value in saveable state: the DataStore flow
         // emits asynchronously, so an accepted notice could otherwise reappear on cold start.
         var safetyNoticeDismissed by rememberSaveable { mutableStateOf(false) }
@@ -137,32 +146,48 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                 }
             },
         ) {
+            val fullBleedMap = section == AppSection.MAP
             Scaffold(
                 topBar = {
-                    TopAppBar(
-                        title = {
-                            Column {
-                                Text(section.label, style = MaterialTheme.typography.titleLarge)
-                                if (navUi.active) {
-                                    Text(
-                                        "● Navegação ativa — ${navUi.destinationName ?: ""}" + if (navUi.simulation) " (simulação)" else "",
-                                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
-                                    )
+                    if (!fullBleedMap) {
+                        TopAppBar(
+                            title = {
+                                Column {
+                                    Text(section.label, style = MaterialTheme.typography.titleLarge)
+                                    if (navUi.active) {
+                                        Text(
+                                            "● Navegação ativa — ${navUi.destinationName ?: ""}" + if (navUi.simulation) " (simulação)" else "",
+                                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Default.Menu, contentDescription = "Menu")
-                            }
-                        },
-                    )
+                            },
+                            navigationIcon = {
+                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                    Icon(Icons.Default.Menu, contentDescription = "Menu")
+                                }
+                            },
+                        )
+                    }
                 },
+                contentWindowInsets = if (fullBleedMap) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
                 snackbarHost = { SnackbarHost(snackbar) },
             ) { padding ->
-                val modifier = Modifier.padding(padding).fillMaxWidth()
+                val modifier = if (fullBleedMap) Modifier.fillMaxSize() else Modifier.padding(padding).fillMaxWidth()
                 when (section) {
-                    AppSection.NAVIGATION -> NavigationScreen(vm, modifier)
+                    AppSection.MAP -> MapScreen(
+                        vm = vm,
+                        modifier = modifier,
+                        cameraPreferences = MapCameraPreferences(mapIs3D, mapCompassOrientation, mapFollowMovement),
+                        onCameraPreferencesChange = { prefs ->
+                            mapIs3D = prefs.is3D
+                            mapCompassOrientation = prefs.compassOrientation
+                            mapFollowMovement = prefs.followMovement
+                        },
+                        onOpenMenu = { scope.launch { drawerState.open() } },
+                        onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
+                    )
+                    AppSection.ROUTE_OVERVIEW -> RouteOverviewScreen(vm, modifier, onOpenMap = { section = AppSection.MAP })
                     AppSection.DASHBOARD -> DashboardScreen(vm, modifier) { section = it }
                     AppSection.COPILOT -> CopilotScreen(vm, modifier)
                     AppSection.INTELLIGENCE -> IntelligenceScreen(vm, modifier)

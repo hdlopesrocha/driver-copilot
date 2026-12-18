@@ -64,6 +64,7 @@ class SettingsRepository(context: Context) {
         val themeMode = stringPreferencesKey("theme_mode")
         val nightHighContrast = booleanPreferencesKey("night_high_contrast")
         val widgetOrder = stringPreferencesKey("widget_order")
+        val mapOverlayElements = stringPreferencesKey("map_overlay_elements")
         val tripRecordingEnabled = booleanPreferencesKey("trip_recording_enabled")
         val tripRetentionDays = intPreferencesKey("trip_retention_days")
         val telemetryRetentionDays = intPreferencesKey("telemetry_retention_days")
@@ -125,6 +126,7 @@ class SettingsRepository(context: Context) {
             themeMode = prefs[Keys.themeMode] ?: d.themeMode,
             nightHighContrast = prefs[Keys.nightHighContrast] ?: d.nightHighContrast,
             widgetOrder = prefs[Keys.widgetOrder] ?: d.widgetOrder,
+            mapOverlayElements = MapOverlayElements.cleanup(prefs[Keys.mapOverlayElements] ?: d.mapOverlayElements),
             tripRecordingEnabled = prefs[Keys.tripRecordingEnabled] ?: d.tripRecordingEnabled,
             tripRetentionDays = prefs[Keys.tripRetentionDays] ?: d.tripRetentionDays,
             telemetryRetentionDays = prefs[Keys.telemetryRetentionDays] ?: d.telemetryRetentionDays,
@@ -191,6 +193,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.themeMode] = s.themeMode
             prefs[Keys.nightHighContrast] = s.nightHighContrast
             prefs[Keys.widgetOrder] = s.widgetOrder
+            prefs[Keys.mapOverlayElements] = MapOverlayElements.cleanup(s.mapOverlayElements)
             prefs[Keys.tripRecordingEnabled] = s.tripRecordingEnabled
             prefs[Keys.tripRetentionDays] = s.tripRetentionDays
             prefs[Keys.telemetryRetentionDays] = s.telemetryRetentionDays

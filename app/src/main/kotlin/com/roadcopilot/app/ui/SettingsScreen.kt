@@ -47,6 +47,7 @@ import com.roadcopilot.profile.CopilotVerbosity
 import com.roadcopilot.profile.ProfileBounds
 import com.roadcopilot.profile.ProfileType
 import com.roadcopilot.settings.AppSettings
+import com.roadcopilot.settings.MapOverlayElements
 import com.roadcopilot.tts.TtsState
 import com.roadcopilot.vehicle.ConsumptionUnit
 import com.roadcopilot.vehicle.FuelType
@@ -210,6 +211,28 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             SwitchRow("Serviços online (rotas, pesquisa, Overpass, elevação)", settings.onlineServicesEnabled, { v -> update { it.copy(onlineServicesEnabled = v) } })
             SwitchRow("Análise de elevação / inclinação", settings.elevationEnabled, { v -> update { it.copy(elevationEnabled = v) } })
             Text("O perfil offline suporta apenas automóvel (incluindo Rally mode); OSRM/Valhalla públicos são serviços de demonstração com limites de utilização — configure servidores próprios para produção.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        SectionCard(title = "Mapa — elementos sobrepostos") {
+            val enabledOverlays = MapOverlayElements.parse(settings.mapOverlayElements)
+            Text(
+                "Escolha o que aparece sobre o mapa. Por predefinição o mapa fica limpo e mostra apenas distância restante, limite de velocidade, velocidade atual e hora de chegada, além da pesquisa (sem rota) e dos controlos compactos da câmara durante a navegação. A atribuição OpenStreetMap permanece sempre visível.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            MapOverlayElements.catalog.forEach { option ->
+                SwitchRow(
+                    label = option.label,
+                    checked = option.key in enabledOverlays,
+                    onChange = { checked -> update { it.copy(mapOverlayElements = MapOverlayElements.with(it.mapOverlayElements, option.key, checked)) } },
+                    supporting = option.description,
+                )
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { update { it.copy(mapOverlayElements = MapOverlayElements.default) } }) { Text("Predefinição (limpo)") }
+                OutlinedButton(onClick = { update { it.copy(mapOverlayElements = MapOverlayElements.all) } }) { Text("Mostrar tudo") }
+                OutlinedButton(onClick = { update { it.copy(mapOverlayElements = "") } }) { Text("Limpar") }
+            }
+            Text("Elementos ativos: ${enabledOverlays.size} de ${MapOverlayElements.catalog.size}.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         }
 
         SectionCard(title = "Inteligência avançada") {

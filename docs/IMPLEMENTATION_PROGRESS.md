@@ -24,7 +24,7 @@ deliberately conservative: a feature is only marked complete when real code exis
 | Portugal / European national offline packs | **Implemented and verified on Android 15 (API 35) emulator**: `tools/build_national_pack.py` generalized for all 53 Geofabrik Europe entries (countries + Azores/Alps/DACH/Britain–Ireland), generic Natural Earth selection by actual feature geometry, `includesTracks` rally packs and catalog-driven URLs. Portugal v1.0.4 stats retained (219,399 classified road ways, 2,339,673 nodes, 4,082,395 directed edges, 16,898 restrictions, 103.1 MiB graph, ~54 MB zip). Emulator: catalog search/filter, Andorra rally pack download from local HTTP server (`rally-andorra.zip`), coexistence with Portugal, local basemap rendering with track/paved classes, stale-GPS focus and offline route planning/active navigation with Rally mode. |
 | European maps / Rally mode | **Implemented and unit-tested**: 53-entry `EuropePackCatalog` with accent-insensitive search, standard/rally URLs and configurable base URL; multi-map `NationalPackManager` and routing/basemap pack selection; Rally mode weighting in both offline routers (unpaved/track ×1 vs paved motorway/trunk ×8, primary/secondary ×5, tertiary ×3.5, local ×2.5), snapshot persistence, UI badge/caution and Settings switch. Differential dirt-vs-paved route selection verified by unit tests in `OfflineRouterTest` and `CompactNationalGraphTest`; emulator UI download + rally route planning verified. |
 | Automatic current-region download | **Implemented and emulator verified**: opt-in `autoDownloadCurrentRegion` setting (and 1–15 km radius), `CurrentRegionAutoDownloader` monitors settings/connectivity/location while the app process is alive, checks validated Internet and location permission, skips existing covering regions, delegates to `OfflineRegionManager.createRegion`/WorkManager; status shown in UI. Unit tests cover policy/request coverage; emulator showed waiting status with Wi-Fi/data off and automatic creation of `Região automática 38.722, -9.139` after Wi-Fi became validated. |
-| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 offline recalculation on off-route deviation; v1.1.5 current release with map-first navigation UI, full-route tab and 2D/3D/compass/movement camera controls (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
+| GitHub Releases / APKs | Published by `.github/workflows/android-release.yml` on tag push: v1.0.0 initial release; v1.0.1 configurable AI/hero release; v1.0.2 emulator-found crash and persistence fixes; v1.0.3 Android Auto fixes; v1.0.4 Portugal national pack; v1.1.0 European map selection and Rally mode; v1.1.1 automatic current-region download; v1.1.2 Navigation screen crash hardening; v1.1.3 real-time TTS pacing; v1.1.4 offline recalculation on off-route deviation; v1.1.5 map-first navigation UI with full-route tab; v1.1.6 current release with clean map screen, menu-based `Mapa`/`Rota completa` sections and customizable map overlays (debug APK, unsigned release APK, `portugal-national-pack.zip`, SHA256SUMS.txt); `.github/workflows/europe-maps.yml` builds additional standard/rally country packs to the `maps-europe` release on demand. |
 
 ## Phases
 
@@ -453,6 +453,29 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   intelligence warnings remain in the active HUD.
 - Build/test verified (219 tests, 31 classes, 0 failures); emulator smoke check performed for the
   map-first screen.
+
+### Phase 23 — Clean map screen, menu sections and customizable overlays — COMPLETE (build + emulator smoke verified)
+- Removed the overlaid `Navegacao` / `Rota completa` tabs from the map. `Mapa` (renamed from
+  `Navegacao`, default section) and `Rota completa` are now drawer sections. The map section hides
+  the top app bar and renders full-screen with only a small floating menu button, a compact
+  destination search bar when no route is planned (or a small search pill when a route exists), and
+  a tiny OSM attribution.
+- `Rota completa` is a dedicated route-overview screen: map preview framing the whole route,
+  route/destination summary, alternatives with ranking, start/stop navigation, full turn-by-turn
+  itinerary and developer simulation info. Starting navigation returns to the map; route planning
+  from the map search/long-press opens the overview; the map fits a planned route and follows the
+  vehicle in close view once active.
+- New `MapOverlayElements` settings model (validated/normalized comma-separated keys, default clean
+  selection: search, distance, speed limit, speed, ETA, camera controls) plus Settings →
+  *Mapa — elementos sobrepostos* with 17 toggleable options (search, maneuver, destination, status,
+  distance, duration, ETA, speed, speed limit, next curve, next hazard, voice, GPS/off-route,
+  intelligence, profile, Rally mode and camera controls) and clean-default/show-all/clear presets.
+  The default active HUD shows only remaining distance, speed limit, current speed and ETA as
+  compact translucent tiles plus the 2D/3D/compass/movement toggle row; other alerts/overlays appear
+  only when enabled. OSM attribution is always displayed.
+- Build/test verified (224 tests, 32 classes, 0 failures); emulator smoke check on `roadcopilot_test`
+  confirmed the clean map, drawer entries `Mapa` / `Rota completa`, route-overview empty state and
+  the overlay customization card in Settings.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
