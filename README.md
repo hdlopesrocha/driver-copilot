@@ -86,6 +86,13 @@ and can be installed directly on Android.
   is on the route it starts from the nearest point, otherwise the route is recalculated from the GPS
   position to the destination. In `Rota completa` the origin and destination of the planned/loaded
   route can be edited (place search or current GPS for the origin) and the route is recalculated.
+- **Conduzir (drive) mode**: full-screen heading-up 3D map (high pitch/zoom) focused on the live GPS
+  position, with a top-down vehicle marker adapted to the selected vehicle (car, van, truck,
+  motorcycle, bicycle or e-scooter). Warnings are condensed into traffic-sign symbols with minimal
+  text: next curve sign with curve-strength segments, smaller next opposite-direction counter-curve
+  sign, upcoming hazard signs (surface, descent, rocks, water, narrow road, railway, pedestrian), next
+  maneuver arrow sign, speed-limit sign and current speed digits. Works during active navigation and
+  as a live GPS follow map without an active route.
 - **Bicycle mode, GPX and route manager**: select a bicycle, e-bike or e-scooter in the garage or set
   the bicycle routing profile; route planning switches to the bicycle profile, avoids motorways,
   adjusts avoid-unpaved to road vs mountain bikes (offline A* supports bicycle routing; runtime

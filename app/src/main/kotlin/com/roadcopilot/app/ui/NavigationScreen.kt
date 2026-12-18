@@ -9,6 +9,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -79,6 +80,7 @@ import com.roadcopilot.design.StatusBadge
 import com.roadcopilot.design.curveCategoryLabel
 import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.geo.GeoPoint
+import com.roadcopilot.geo.LocationFix
 import com.roadcopilot.geo.Polyline
 import com.roadcopilot.offlinemaps.NationalPackManifest
 import com.roadcopilot.routing.RoutePlanOptions
@@ -89,6 +91,7 @@ import com.roadcopilot.settings.AppSettings
 import com.roadcopilot.settings.MapOverlayElements
 import com.roadcopilot.vehicle.ParameterId
 import com.roadcopilot.vehicle.VehicleConfig
+import com.roadcopilot.vehicle.VehicleType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.maplibre.android.camera.CameraPosition
@@ -102,6 +105,7 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -128,7 +132,7 @@ data class MapCameraPreferences(
     val followMovement: Boolean = true,
 )
 
-private enum class MapDisplayMode { MAP, ROUTE_OVERVIEW }
+private enum class MapDisplayMode { MAP, ROUTE_OVERVIEW, DRIVE }
 
 private fun installOverlayLayers(style: Style) {
     val empty = FeatureCollection.fromFeatures(emptyArray<Feature>())
@@ -181,6 +185,25 @@ private fun installOverlayLayers(style: Style) {
             ),
         )
     }
+    listOf("car", "van", "truck", "motorcycle", "bicycle", "ebike", "escooter").forEach { kind ->
+        runCatching { style.addImage("rc-vehicle-$kind", createVehicleMarkerBitmap(kind)) }
+            .onFailure { Log.e("RoadCopilot", "Falha ao adicionar ícone de veículo $kind", it) }
+    }
+    if (style.getLayer("rc-vehicle-symbol") == null) {
+        style.addLayer(
+            SymbolLayer("rc-vehicle-symbol", SRC_VEHICLE).withProperties(
+                PropertyFactory.iconImage("rc-vehicle-car"),
+                PropertyFactory.iconRotationAlignment("viewport"),
+                PropertyFactory.iconPitchAlignment("viewport"),
+                PropertyFactory.iconSize(0.85f),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconIgnorePlacement(true),
+                PropertyFactory.iconKeepUpright(true),
+                PropertyFactory.iconAnchor("center"),
+                PropertyFactory.visibility("none"),
+            ),
+        )
+    }
 }
 
 private fun pointsCollection(points: List<GeoPoint>): FeatureCollection =
@@ -223,6 +246,25 @@ fun RouteOverviewScreen(
         onOpenMenu = {},
         onOpenRouteOverview = {},
         onOpenMap = onOpenMap,
+    )
+}
+
+@Composable
+fun DriveScreen(
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    onOpenMenu: () -> Unit,
+    onOpenRouteOverview: () -> Unit,
+) {
+    NavigationMapHost(
+        vm = vm,
+        modifier = modifier,
+        displayMode = MapDisplayMode.DRIVE,
+        cameraPreferences = MapCameraPreferences(is3D = true, compassOrientation = false, followMovement = true),
+        onCameraPreferencesChange = {},
+        onOpenMenu = onOpenMenu,
+        onOpenRouteOverview = onOpenRouteOverview,
+        onOpenMap = {},
     )
 }
 
@@ -333,6 +375,16 @@ private fun NavigationMapHost(
     val simulation by vm.simulationActive.collectAsStateWithLifecycle()
     val intelligenceLive by vm.intelligenceLive.collectAsStateWithLifecycle()
     val offlineRegions by vm.offlineRegions.collectAsStateWithLifecycle()
+    val vehicles by vm.vehicles.collectAsStateWithLifecycle()
+    val allVehicleProfiles by vm.allVehicleProfiles.collectAsStateWithLifecycle()
+    val activeVehicleType = remember(settings.activeVehicleId, allVehicleProfiles) {
+        val profile = allVehicleProfiles.firstOrNull { it.vehicleId == settings.activeVehicleId }
+        profile?.let { p ->
+            runCatching { VehicleType.valueOf(p.vehicleType) }.getOrNull()
+        } ?: VehicleType.CAR
+    }
+    val vehicleSymbolImage = remember(activeVehicleType) { vehicleIconImageName(activeVehicleType) }
+    var driveFix by remember { mutableStateOf<LocationFix?>(null) }
 
     val lastKnownPoint = remember(offlineRegions) {
         runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
@@ -383,6 +435,20 @@ private fun NavigationMapHost(
             navUi.active -> false
             navUi.plannedRoutes.isEmpty() && navUi.route == null && !navUi.planning -> true
             else -> searchExpanded
+        }
+    }
+
+    // In "Conduzir" mode without active navigation, follow the live GPS position with the map.
+    LaunchedEffect(displayMode, navUi.active, settings.developerMode, settings.simulationEnabled) {
+        if (displayMode != MapDisplayMode.DRIVE || navUi.active) return@LaunchedEffect
+        if (settings.developerMode && settings.simulationEnabled) return@LaunchedEffect
+        runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { driveFix = it }
+        val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (hasPermission) {
+            runCatching {
+                vm.container.locationProvider.locationUpdates(1_000L, 0f).collect { fix -> driveFix = fix }
+            }
         }
     }
 
@@ -514,7 +580,7 @@ private fun NavigationMapHost(
                     map.setMinZoomPreference(3.0); map.setMaxZoomPreference(19.0)
                     runCatching { map.uiSettings.isAttributionEnabled = true; map.uiSettings.isCompassEnabled = true }
                     map.addOnMapLongClickListener { latLng ->
-                        if (!vm.navUi.value.active) {
+                        if (!vm.navUi.value.active && displayMode != MapDisplayMode.DRIVE) {
                             vm.planRouteToCurrentMapCenter(GeoPoint(latLng.latitude, latLng.longitude), "Ponto no mapa")
                             if (displayMode == MapDisplayMode.MAP) {
                                 searchExpanded = false
@@ -546,7 +612,8 @@ private fun NavigationMapHost(
             prepared.onSuccess { styleText ->
                 runCatching {
                     map.setStyle(Style.Builder().fromJson(styleText)) { style ->
-                        runCatching { installOverlayLayers(style) }.onFailure { mapError = true }
+                        runCatching { installOverlayLayers(style) }
+                            .onFailure { mapError = true; Log.e("RoadCopilot", "Falha ao instalar camadas do mapa", it) }
                         styleLoaded = true
                     }
                 }.onFailure { mapError = true }
@@ -554,7 +621,8 @@ private fun NavigationMapHost(
         } else {
             runCatching {
                 map.setStyle(Style.Builder().fromUri(onlineStyleUrl)) { style ->
-                    runCatching { installOverlayLayers(style) }.onFailure { mapError = true }
+                    runCatching { installOverlayLayers(style) }
+                        .onFailure { mapError = true; Log.e("RoadCopilot", "Falha ao instalar camadas do mapa", it) }
                     styleLoaded = true
                 }
             }.onFailure { mapError = true }
@@ -578,7 +646,11 @@ private fun NavigationMapHost(
     }
 
     // Overlay sources update.
-    LaunchedEffect(styleLoaded, navUi.route, navUi.plannedRoutes, navUi.analysis, navUi.progress?.progressMeters, navUi.destination, settings.showCurveDebugOverlay) {
+    LaunchedEffect(
+        styleLoaded, displayMode, navUi.route, navUi.plannedRoutes, navUi.analysis,
+        navUi.progress?.progressMeters, navUi.destination, settings.showCurveDebugOverlay,
+        driveFix, vehicleSymbolImage, navUi.vehicleBearingDegrees, navUi.gpsPosition, navUi.gpsBearingDegrees, movementBearing,
+    ) {
         if (!styleLoaded) return@LaunchedEffect
         val style = runCatching { mapRef?.style }.getOrNull() ?: return@LaunchedEffect
         runCatching {
@@ -599,15 +671,45 @@ private fun NavigationMapHost(
             val dest = navUi.destination ?: route?.geometry?.lastOrNull()
             style.getSourceAs<GeoJsonSource>(SRC_DEST)?.setGeoJson(if (dest != null) pointsCollection(listOf(dest)) else FeatureCollection.fromFeatures(emptyArray<Feature>()))
             val activeRoute = if (navUi.active) route else null
-            val vehicle = activeRoute?.let { Polyline.pointAt(it.geometry, navUi.progress?.progressMeters ?: 0.0) }
-            style.getSourceAs<GeoJsonSource>(SRC_VEHICLE)?.setGeoJson(if (vehicle != null) pointsCollection(listOf(vehicle)) else FeatureCollection.fromFeatures(emptyArray<Feature>()))
+            val vehiclePoint = when {
+                navUi.active -> navUi.gpsPosition
+                    ?: activeRoute?.let { Polyline.pointAt(it.geometry, navUi.progress?.progressMeters ?: 0.0) }
+                    ?: driveFix?.point ?: lastKnownPoint
+                displayMode == MapDisplayMode.DRIVE -> driveFix?.point ?: lastKnownPoint
+                else -> null
+            }
+            val vehicleBearing = when {
+                navUi.active -> navUi.vehicleBearingDegrees?.takeIf { it.isFinite() } ?: movementBearing.toDouble()
+                displayMode == MapDisplayMode.DRIVE -> driveFix?.bearingDegrees?.takeIf { it.isFinite() } ?: 0.0
+                else -> movementBearing.toDouble()
+            }
+            val vehicleFeature = vehiclePoint?.let { point ->
+                Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)).apply {
+                    addNumberProperty("bearing", vehicleBearing)
+                }
+            }
+            val vehicleSource = style.getSourceAs<GeoJsonSource>(SRC_VEHICLE)
+            vehicleSource?.setGeoJson(
+                if (vehicleFeature != null) FeatureCollection.fromFeatures(arrayOf(vehicleFeature))
+                else FeatureCollection.fromFeatures(emptyArray<Feature>()),
+            )
+            val isDrive = displayMode == MapDisplayMode.DRIVE
+            val symbolLayer = style.getLayerAs<SymbolLayer>("rc-vehicle-symbol")
+            symbolLayer?.setProperties(
+                PropertyFactory.visibility(if (isDrive) "visible" else "none"),
+                PropertyFactory.iconImage(vehicleSymbolImage),
+            )
+            style.getLayerAs<CircleLayer>("rc-vehicle-dot")?.setProperties(
+                PropertyFactory.visibility(if (isDrive) "none" else "visible"),
+            )
         }
     }
 
     // Full-route framing for the route overview screen and for a planned (not yet active) route on the map.
     LaunchedEffect(mapRef, styleLoaded, displayMode, navUi.active, navUi.route, navUi.plannedRoutes, navUi.selectedRouteIndex, navUi.currentRouteId) {
         if (!styleLoaded) return@LaunchedEffect
-        val showFullRoute = displayMode == MapDisplayMode.ROUTE_OVERVIEW || (!navUi.active && hasRouteForMap)
+        val showFullRoute = displayMode == MapDisplayMode.ROUTE_OVERVIEW ||
+            (displayMode == MapDisplayMode.MAP && !navUi.active && hasRouteForMap)
         if (!showFullRoute) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
         val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex) ?: return@LaunchedEffect
@@ -619,25 +721,42 @@ private fun NavigationMapHost(
         }
     }
 
-    // Close navigation view: follow the vehicle, orient by compass or movement, 2D/3D tilt.
+    // Close navigation / drive view: focus the current GPS position, heading-up 3D in "Conduzir".
     LaunchedEffect(
         mapRef, styleLoaded, displayMode, navUi.active, navUi.selectedRouteIndex, selectedRouteForMap,
-        navUi.progress?.progressMeters, navUi.vehicleBearingDegrees, cameraPreferences, compassHeading,
+        navUi.progress?.progressMeters, navUi.vehicleBearingDegrees, navUi.gpsPosition, navUi.gpsBearingDegrees,
+        cameraPreferences, compassHeading, driveFix, lastKnownPoint,
     ) {
-        if (displayMode != MapDisplayMode.MAP || !navUi.active) return@LaunchedEffect
+        val driveMode = displayMode == MapDisplayMode.DRIVE
+        if (displayMode != MapDisplayMode.MAP && !driveMode) return@LaunchedEffect
+        if (!navUi.active && !driveMode) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
-        val route = selectedRouteForMap ?: return@LaunchedEffect
-        if (route.geometry.size < 2) return@LaunchedEffect
-        val progressMeters = navUi.progress?.progressMeters ?: 0.0
-        val target = runCatching { Polyline.pointAt(route.geometry, progressMeters) }.getOrNull()
-            ?: route.geometry.firstOrNull() ?: return@LaunchedEffect
-        val bearing = when {
-            cameraPreferences.compassOrientation -> compassHeading ?: movementBearing
-            cameraPreferences.followMovement -> movementBearing
-            else -> 0f
+        val route = selectedRouteForMap
+        val routePoint = if (navUi.active && route != null && route.geometry.size >= 2) {
+            runCatching { Polyline.pointAt(route.geometry, navUi.progress?.progressMeters ?: 0.0) }.getOrNull()
+                ?: route.geometry.firstOrNull()
+        } else null
+        val target = if (navUi.active) navUi.gpsPosition ?: routePoint ?: driveFix?.point ?: lastKnownPoint
+        else if (driveMode) driveFix?.point ?: lastKnownPoint
+        else null
+        target ?: return@LaunchedEffect
+        val bearing = if (driveMode) {
+            if (navUi.active) {
+                navUi.gpsBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+                    ?: navUi.vehicleBearingDegrees?.takeIf { it.isFinite() }?.toFloat()
+                    ?: movementBearing
+            } else {
+                driveFix?.bearingDegrees?.takeIf { it.isFinite() }?.toFloat() ?: 0f
+            }
+        } else {
+            when {
+                cameraPreferences.compassOrientation -> compassHeading ?: movementBearing
+                cameraPreferences.followMovement -> movementBearing
+                else -> 0f
+            }
         }
-        val tilt = if (cameraPreferences.is3D) 50f else 0f
-        val zoom = if (cameraPreferences.is3D) 16.8 else 17.4
+        val tilt = if (driveMode) 58f else if (cameraPreferences.is3D) 50f else 0f
+        val zoom = if (driveMode) 18.2 else if (cameraPreferences.is3D) 16.8 else 17.4
         runCatching {
             val position = CameraPosition.Builder()
                 .target(LatLng(target.latitude, target.longitude))
@@ -658,6 +777,25 @@ private fun NavigationMapHost(
     val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+
+    if (displayMode == MapDisplayMode.DRIVE) {
+        Box(modifier = modifier.fillMaxSize()) {
+            MapCanvas(mapView, mapFailed, Modifier.fillMaxSize())
+            DriveHud(
+                navUi = navUi,
+                speedState = speedState,
+                hasLocation = hasLocation,
+                onRequestLocation = {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                },
+                onOpenMenu = onOpenMenu,
+                onOpenRouteOverview = onOpenRouteOverview,
+                modifier = Modifier.fillMaxSize(),
+            )
+            MapAttribution(attribution, Modifier.align(Alignment.BottomStart).padding(6.dp))
+        }
+        return
+    }
 
     if (displayMode == MapDisplayMode.ROUTE_OVERVIEW) {
         Column(modifier = modifier.fillMaxSize()) {

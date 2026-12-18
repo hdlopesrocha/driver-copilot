@@ -66,6 +66,7 @@ import kotlinx.coroutines.withContext
 
 enum class AppSection(val label: String, val icon: ImageVector) {
     MAP("Mapa", Icons.Outlined.Map),
+    DRIVE("Conduzir", Icons.Outlined.DirectionsCar),
     ROUTE_OVERVIEW("Rota completa", Icons.Outlined.Navigation),
     ROUTES("Rotas e GPX", Icons.Outlined.Route),
     GARAGE("Garagem", Icons.Outlined.DirectionsCar),
@@ -161,7 +162,7 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                 }
             },
         ) {
-            val fullBleedMap = section == AppSection.MAP
+            val fullBleedMap = section == AppSection.MAP || section == AppSection.DRIVE
             Scaffold(
                 topBar = {
                     if (!fullBleedMap) {
@@ -199,6 +200,12 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                             mapCompassOrientation = prefs.compassOrientation
                             mapFollowMovement = prefs.followMovement
                         },
+                        onOpenMenu = { scope.launch { drawerState.open() } },
+                        onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
+                    )
+                    AppSection.DRIVE -> DriveScreen(
+                        vm = vm,
+                        modifier = modifier,
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
                     )

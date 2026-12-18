@@ -598,6 +598,22 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
 - Tests added for GPX joining/trimming and for seeded current-position tracking; `:routing:test`,
   `:navigation:test` and `:app:compileDebugKotlin` verified.
 
+### Phase 31 — "Conduzir" 3D symbol HUD mode — COMPLETE
+- Added `AppSection.DRIVE` ("Conduzir"), a full-bleed heading-up 3D map (tilt 58°, zoom 18.2)
+  focused on the current GPS position. During active navigation it follows route progress/bearing;
+  without an active route it streams live location updates from the location provider.
+- Added MapLibre `SymbolLayer` vehicle markers with generated top-down bitmaps for car, van, truck,
+  motorcycle, bicycle, e-bike and e-scooter selected from the active garage vehicle profile.
+- Added `DriveWarningSelector` (`road-analysis`) selecting the next curve (including inside-curve
+  state), first subsequent opposite-direction counter-curve, nearest hazards (max 2), next maneuver
+  and mapped speed limit. `DriveHud` renders them as Canvas-drawn traffic-sign symbols: curve
+  warning triangles whose arrow curvature plus 5 coloured strength pips encode curve force, smaller
+  counter-curve sign, hazard triangles with type-specific glyphs and severity borders, a blue
+  maneuver arrow sign, speed-limit disc and compact current-speed digits. Only small distance chips,
+  speed digits, menu/route icon buttons and attribution remain as non-symbol UI.
+- Tests added for curve/counter-curve/strength selection, hazard/maneuver/speed-limit selection;
+  release build and emulator smoke check confirmed 3D rendering and vehicle marker display.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

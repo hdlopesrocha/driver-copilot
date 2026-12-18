@@ -163,6 +163,8 @@ data class NavigationUiState(
     val error: String? = null,
     val notice: String? = null,
     val vehicleBearingDegrees: Double? = null,
+    val gpsPosition: GeoPoint? = null,
+    val gpsBearingDegrees: Double? = null,
     val tripId: String? = null,
     val simulation: Boolean = false,
     val profileName: String = "",
@@ -1102,6 +1104,7 @@ class NavigationSessionManager @Inject constructor(
                     tripId = tripId, simulation = useSimulation, offlineRouteUsed = offlineRouteUsed, offlineMode = !isNetworkAvailable(),
                     origin = origin ?: route.geometry.firstOrNull(), originName = originName ?: it.originName ?: "Posição atual",
                     destination = destination, destinationName = destinationName, notice = initialNotice, error = null,
+                    gpsPosition = null, gpsBearingDegrees = null,
                     currentRouteId = routeId, profileName = profile.name, profileType = profile.profileType.name,
                     snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null, plannedSavedRouteId = null,
                 )
@@ -1174,6 +1177,12 @@ class NavigationSessionManager @Inject constructor(
         val currentTracker = tracker ?: return
         lastFix = fix
         lastFixTimestamp = fix.timestampMillis
+        _ui.update {
+            it.copy(
+                gpsPosition = fix.point,
+                gpsBearingDegrees = fix.bearingDegrees?.takeIf { bearing -> bearing.isFinite() },
+            )
+        }
         container.telemetry.onGpsSpeed(fix.speedMps, fix.timestampMillis)
         val progress = currentTracker.onFix(fix)
         processProgress(progress, fix, simulated)
