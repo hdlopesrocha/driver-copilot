@@ -255,6 +255,7 @@ fun DriveScreen(
     modifier: Modifier = Modifier,
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
+    onStartNavigation: () -> Unit,
 ) {
     NavigationMapHost(
         vm = vm,
@@ -265,6 +266,7 @@ fun DriveScreen(
         onOpenMenu = onOpenMenu,
         onOpenRouteOverview = onOpenRouteOverview,
         onOpenMap = {},
+        onStartNavigation = onStartNavigation,
     )
 }
 
@@ -405,10 +407,9 @@ private fun NavigationMapHost(
             runCatching { VehicleType.valueOf(p.vehicleType) }.getOrNull()
         } ?: VehicleType.CAR
     }
-    val vehicleSymbolImage = remember(activeVehicleType, displayMode) {
-        if (displayMode == MapDisplayMode.PEDESTRIAN) "rc-vehicle-pedestrian" else vehicleIconImageName(activeVehicleType)
-    }
     var driveFix by remember { mutableStateOf<LocationFix?>(null) }
+    var liveSpeedKmh by remember { mutableStateOf<Double?>(null) }
+    var previousDriveFix by remember { mutableStateOf<LocationFix?>(null) }
 
     val lastKnownPoint = remember(offlineRegions) {
         runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
@@ -466,12 +467,31 @@ private fun NavigationMapHost(
     LaunchedEffect(displayMode, navUi.active, settings.developerMode, settings.simulationEnabled) {
         if ((displayMode != MapDisplayMode.DRIVE && displayMode != MapDisplayMode.PEDESTRIAN) || navUi.active) return@LaunchedEffect
         if (settings.developerMode && settings.simulationEnabled) return@LaunchedEffect
-        runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { driveFix = it }
+        fun speedFromFix(fix: LocationFix, previous: LocationFix?): Double? {
+            val reported = fix.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)?.takeIf { it <= 300.0 }
+            val derived = previous?.let { prev ->
+                val dt = (fix.timestampMillis - prev.timestampMillis) / 1000.0
+                if (dt in 0.2..10.0) {
+                    (com.roadcopilot.geo.GeoMath.haversineMeters(prev.point, fix.point) / dt * 3.6)
+                        .takeIf { it.isFinite() && it <= 300.0 }
+                } else null
+            }
+            return reported ?: derived
+        }
+        runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { fix ->
+            driveFix = fix
+            previousDriveFix = fix
+            liveSpeedKmh = speedFromFix(fix, null)
+        }
         val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (hasPermission) {
             runCatching {
-                vm.container.locationProvider.locationUpdates(1_000L, 0f).collect { fix -> driveFix = fix }
+                vm.container.locationProvider.locationUpdates(1_000L, 0f).collect { fix ->
+                    liveSpeedKmh = speedFromFix(fix, previousDriveFix)
+                    previousDriveFix = fix
+                    driveFix = fix
+                }
             }
         }
     }
@@ -680,7 +700,7 @@ private fun NavigationMapHost(
     LaunchedEffect(
         styleLoaded, displayMode, navUi.route, navUi.plannedRoutes, navUi.analysis,
         navUi.progress?.progressMeters, navUi.destination, settings.showCurveDebugOverlay,
-        driveFix, vehicleSymbolImage, navUi.vehicleBearingDegrees, navUi.gpsPosition, navUi.gpsBearingDegrees, movementBearing,
+        driveFix, navUi.vehicleBearingDegrees, navUi.gpsPosition, navUi.gpsBearingDegrees, movementBearing,
     ) {
         if (!styleLoaded) return@LaunchedEffect
         val style = runCatching { mapRef?.style }.getOrNull() ?: return@LaunchedEffect
@@ -724,16 +744,15 @@ private fun NavigationMapHost(
                 if (vehicleFeature != null) FeatureCollection.fromFeatures(arrayOf(vehicleFeature))
                 else FeatureCollection.fromFeatures(emptyArray<Feature>()),
             )
-            val isSymbolMode = displayMode == MapDisplayMode.DRIVE || displayMode == MapDisplayMode.PEDESTRIAN
-            val symbolLayer = style.getLayerAs<SymbolLayer>("rc-vehicle-symbol")
-            symbolLayer?.setProperties(
-                PropertyFactory.visibility(if (isSymbolMode) "visible" else "none"),
-                PropertyFactory.iconImage(vehicleSymbolImage),
+            val isLiveFollowMode = displayMode == MapDisplayMode.DRIVE || displayMode == MapDisplayMode.PEDESTRIAN
+            // Drive/Pedestrian render the centered vehicle/pedestrian marker in Compose HUD.
+            style.getLayerAs<SymbolLayer>("rc-vehicle-symbol")?.setProperties(
+                PropertyFactory.visibility("none"),
             )
             style.getLayerAs<CircleLayer>("rc-vehicle-dot")?.setProperties(
-                PropertyFactory.visibility(if (isSymbolMode) "none" else "visible"),
+                PropertyFactory.visibility(if (isLiveFollowMode) "none" else "visible"),
             )
-        }
+        }.onFailure { Log.e("RoadCopilot", "Falha ao atualizar sobreposições do mapa", it) }
     }
 
     // Full-route framing for the route overview screen and for a planned (not yet active) route on the map.
@@ -827,12 +846,15 @@ private fun NavigationMapHost(
             DriveHud(
                 navUi = navUi,
                 speedState = speedState,
+                fallbackSpeedKmh = liveSpeedKmh,
+                vehicleKind = vehicleIconKind(activeVehicleType),
                 hasLocation = hasLocation,
                 onRequestLocation = {
                     permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                 },
                 onOpenMenu = onOpenMenu,
                 onOpenRouteOverview = onOpenRouteOverview,
+                onStartNavigation = onStartNavigation,
                 modifier = Modifier.fillMaxSize(),
             )
             MapAttribution(attribution, Modifier.align(Alignment.BottomStart).padding(6.dp))

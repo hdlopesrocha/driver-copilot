@@ -6,6 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material3.Icon
@@ -35,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -214,28 +217,42 @@ internal fun createVehicleMarkerBitmap(kind: String): Bitmap {
 fun DriveHud(
     navUi: NavigationUiState,
     speedState: SpeedState,
+    fallbackSpeedKmh: Double?,
+    vehicleKind: String,
     hasLocation: Boolean,
     onRequestLocation: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenRouteOverview: () -> Unit,
+    onStartNavigation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val progressMeters = navUi.progress?.progressMeters ?: navUi.snapshot.progressMeters
     val warnings = remember(navUi.analysis, navUi.routeGeneration, progressMeters) {
         DriveWarningSelector.select(navUi.analysis, progressMeters)
     }
-    val currentSpeed = speedState.activeSpeedKmh
+    val currentSpeed = speedState.activeSpeedKmh ?: fallbackSpeedKmh ?: if (navUi.active) navUi.gpsSpeedKmh else null
     val speedLimit = warnings.speedLimitKph
     val gpsIssue = navUi.active && (navUi.progress?.gpsLost == true || navUi.progress?.status == MatchStatus.OFF_ROUTE)
+    val hasRoute = navUi.route != null || navUi.plannedRoutes.isNotEmpty()
 
     Box(modifier.fillMaxSize()) {
-        Row(
+        Image(
+            bitmap = remember(vehicleKind) { createVehicleMarkerBitmap(vehicleKind).asImageBitmap() },
+            contentDescription = null,
+            modifier = Modifier.align(Alignment.Center).size(72.dp),
+        )
+        Column(
             modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             DriveCircleButton(onClick = onOpenMenu, color = DriveDark) {
                 Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color.White)
+            }
+            if (!navUi.active && hasRoute) {
+                DriveCircleButton(onClick = onStartNavigation, color = Color(0xCC0B6E4F)) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Iniciar navegação", tint = Color.White)
+                }
             }
             if (!navUi.active) {
                 DriveCircleButton(onClick = onOpenRouteOverview, color = DriveDark) {

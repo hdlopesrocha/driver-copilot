@@ -18,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -63,6 +65,8 @@ fun HudScreen(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
     onOpenMenu: () -> Unit,
+    onOpenRouteOverview: () -> Unit,
+    onStartNavigation: () -> Unit,
 ) {
     val context = LocalContext.current
     val navUi by vm.navUi.collectAsStateWithLifecycle()
@@ -70,12 +74,33 @@ fun HudScreen(
     val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     var liveFix by remember { mutableStateOf<LocationFix?>(null) }
+    var previousFix by remember { mutableStateOf<LocationFix?>(null) }
+    var liveSpeedKmh by remember { mutableStateOf<Double?>(null) }
 
     LaunchedEffect(navUi.active, hasLocation) {
         if (navUi.active || !hasLocation) return@LaunchedEffect
-        runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { liveFix = it }
+        fun speedFromFix(fix: LocationFix, previous: LocationFix?): Double? {
+            val reported = fix.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)?.takeIf { it <= 300.0 }
+            val derived = previous?.let { prev ->
+                val dt = (fix.timestampMillis - prev.timestampMillis) / 1000.0
+                if (dt in 0.2..10.0) {
+                    (com.roadcopilot.geo.GeoMath.haversineMeters(prev.point, fix.point) / dt * 3.6)
+                        .takeIf { it.isFinite() && it <= 300.0 }
+                } else null
+            }
+            return reported ?: derived
+        }
+        runCatching { vm.container.locationProvider.lastKnownFix() }.getOrNull()?.let { fix ->
+            liveFix = fix
+            previousFix = fix
+            liveSpeedKmh = speedFromFix(fix, null)
+        }
         runCatching {
-            vm.container.locationProvider.locationUpdates(1_000L, 0f).collect { fix -> liveFix = fix }
+            vm.container.locationProvider.locationUpdates(1_000L, 0f).collect { fix ->
+                liveSpeedKmh = speedFromFix(fix, previousFix)
+                previousFix = fix
+                liveFix = fix
+            }
         }
     }
 
@@ -101,11 +126,16 @@ fun HudScreen(
     val warnings = remember(navUi.analysis, navUi.routeGeneration, progressMeters) {
         DriveWarningSelector.select(navUi.analysis, progressMeters)
     }
-    val speedKmh = speedState.activeSpeedKmh
+    val speedKmh = if (navUi.active) {
+        speedState.activeSpeedKmh ?: navUi.gpsSpeedKmh ?: liveSpeedKmh
+    } else {
+        liveSpeedKmh ?: speedState.activeSpeedKmh
+    }
     val speedLimit = warnings.speedLimitKph
     val gpsIssue = navUi.active && (navUi.progress?.gpsLost == true || navUi.progress?.status == MatchStatus.OFF_ROUTE)
     val remainingMeters = if (navUi.active) navUi.progress?.distanceRemainingMeters ?: route?.distanceMeters else route?.distanceMeters
     val viewRadius = (230.0 + (speedKmh ?: 0.0) * 2.2).coerceIn(230.0, 520.0)
+    val hasRoute = route != null || navUi.plannedRoutes.isNotEmpty()
 
     Box(modifier.fillMaxSize().background(Color.Black)) {
         Box(
@@ -198,19 +228,47 @@ fun HudScreen(
             )
         }
 
-        // Non-mirrored subtle control so the phone can still open the app menu directly.
-        Surface(
-            onClick = onOpenMenu,
-            shape = CircleShape,
-            color = Color(0x33000000),
-            contentColor = Color(0x99FFFFFF),
+        // Non-mirrored subtle controls so the phone can still be operated directly.
+        Column(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(8.dp),
+                .align(Alignment.CenterStart)
+                .padding(start = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Menu, contentDescription = "Menu")
+            Surface(
+                onClick = onOpenMenu,
+                shape = CircleShape,
+                color = Color(0x33000000),
+                contentColor = Color(0x99FFFFFF),
+            ) {
+                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Menu, contentDescription = "Menu")
+                }
+            }
+            if (!navUi.active && hasRoute) {
+                Surface(
+                    onClick = onStartNavigation,
+                    shape = CircleShape,
+                    color = Color(0x550B6E4F),
+                    contentColor = Color(0xFF8CF0C4),
+                ) {
+                    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Iniciar navegação")
+                    }
+                }
+            }
+            if (!navUi.active) {
+                Surface(
+                    onClick = onOpenRouteOverview,
+                    shape = CircleShape,
+                    color = Color(0x33000000),
+                    contentColor = Color(0x99FFFFFF),
+                ) {
+                    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Route, contentDescription = "Rota completa")
+                    }
+                }
             }
         }
     }

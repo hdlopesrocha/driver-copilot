@@ -212,6 +212,7 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                         modifier = modifier,
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
+                        onStartNavigation = { vm.startNavigation() },
                     )
                     AppSection.PEDESTRIAN -> PedestrianScreen(
                         vm = vm,
@@ -224,6 +225,8 @@ fun RoadCopilotRoot(vm: AppViewModel) {
                         vm = vm,
                         modifier = modifier,
                         onOpenMenu = { scope.launch { drawerState.open() } },
+                        onOpenRouteOverview = { section = AppSection.ROUTE_OVERVIEW },
+                        onStartNavigation = { vm.startNavigation() },
                     )
                     AppSection.ROUTE_OVERVIEW -> RouteOverviewScreen(vm, modifier, onOpenMap = { section = AppSection.MAP })
                     AppSection.ROUTES -> RoutesScreen(

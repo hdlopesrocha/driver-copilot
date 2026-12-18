@@ -648,6 +648,20 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   summary and README example updated. Signed release APK artifact `RoadCopilot-v1.3.4.apk` /
   `RoadCopilot-latest.apk` published through the tag-triggered Android Release workflow.
 
+### Phase 35 — Fix Conduzir/HUD information visibility — v1.3.5
+- Planned routes now receive an immediate local `RouteAnalysis` (curves, hazards, maneuvers, speed limit
+  when mapped) and saved/loaded routes are re-analysed, so Conduzir and HUD show warning symbols and
+  road route data before navigation starts as well as during navigation.
+- Added GPS speed fallback (`gpsSpeedKmh` in UI state + live fix speed/position-derivative fallback)
+  so current speed displays without active OBD/GPS speed source; route/roads, warnings, remaining
+  distance and speed are visible in both modes even before pressing start.
+- Added start-navigation / route-overview symbol controls to Conduzir and HUD (non-mirrored subtle
+  controls in HUD), moved control columns out of the warning area, and rendered the centered
+  vehicle/pedestrian marker in Compose HUD for reliable display over the focused map.
+- Verified on emulator with a planned route: Conduzir shows route + car marker + warnings + speed;
+  HUD shows mirrored route ribbon + warnings + remaining distance + speed; full tests and release
+  build pass. Version bumped to 1.3.5 (versionCode 19).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

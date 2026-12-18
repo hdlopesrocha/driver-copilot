@@ -119,6 +119,11 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Correções v1.3.5
+            - Conduzir e HUD passam a mostrar a informação mesmo antes de iniciar a navegação: análise da rota planeada, avisos simbólicos, velocidade (GPS/OBD), trajecto e estradas.
+            - Conduzir e HUD mostram velocidade com fallback GPS/posição quando a fonte OBD/GPS principal não está disponível.
+            - Botões simbólicos para iniciar navegação e abrir Rota completa diretamente em Conduzir/HUD; marcador do veículo/peão desenhado no centro do mapa focado no GPS e controlos reposicionados para não taparem os avisos.
+
             ## Novidades v1.3.4
             - Catálogo com 249 modelos desde 2000: automóveis, furgões, camiões (novo tipo Camião) e motociclos.
             - A rota pode começar na posição GPS atual (recalcula automaticamente se estiver fora da rota); pontos inicial e final editáveis em Rota completa; em modo GPX é calculado o caminho mais curto para juntar ao trilho.

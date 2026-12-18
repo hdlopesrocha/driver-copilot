@@ -167,6 +167,7 @@ data class NavigationUiState(
     val vehicleBearingDegrees: Double? = null,
     val gpsPosition: GeoPoint? = null,
     val gpsBearingDegrees: Double? = null,
+    val gpsSpeedKmh: Double? = null,
     val tripId: String? = null,
     val simulation: Boolean = false,
     val profileName: String = "",
@@ -438,6 +439,18 @@ class NavigationSessionManager @Inject constructor(
         throw IllegalStateException("Não foi possível ${if (recalc) "recalcular" else "calcular"} a rota: ${onlineError?.message ?: "erro desconhecido"}")
     }
 
+    private suspend fun plannedRouteAnalysis(route: Route, routeId: String = "plan-0"): RouteAnalysis? =
+        withContext(container.dispatchers.default) {
+            runCatching {
+                container.cachedRouteAnalyzer.analyze(
+                    RouteAnalysisRequest(
+                        routeId = routeId, geometry = route.geometry, steps = route.steps,
+                        nowMillis = container.time.nowMillis(),
+                    ),
+                )
+            }.getOrNull()
+        }
+
     private fun nearbyRoadsFrom(corridor: OsmCorridor?): List<NearbyRoad> =
         corridor?.ways?.mapNotNull { way ->
             val roadClass = way.tags["highway"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -629,9 +642,12 @@ class NavigationSessionManager @Inject constructor(
             val routes = listOf(response.primary) + response.alternatives
             val ranking = if (rallyModeActive) null else computeRouteRanking(routes, settings, vehicle, profileOverride)
             val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()?.takeIf { it in routes.indices } ?: 0
+            val selectedRoute = routes[recommendedIndex]
+            val plannedAnalysis = plannedRouteAnalysis(selectedRoute, "plan-$recommendedIndex")
             _ui.update {
                 it.copy(
-                    planning = false, plannedRoutes = routes, selectedRouteIndex = recommendedIndex, route = routes[recommendedIndex],
+                    planning = false, plannedRoutes = routes, selectedRouteIndex = recommendedIndex, route = selectedRoute,
+                    analysis = plannedAnalysis,
                     offlineRouteUsed = offlineUsed, offlineMode = !isNetworkAvailable(), notice = notice, error = null, routeRanking = ranking,
                     origin = origin, originName = originName, destination = destination, destinationName = name,
                 )
@@ -751,7 +767,14 @@ class NavigationSessionManager @Inject constructor(
     fun selectPlannedRoute(index: Int) {
         val routes = _ui.value.plannedRoutes
         if (index !in routes.indices) return
-        _ui.update { it.copy(selectedRouteIndex = index, route = routes[index]) }
+        val route = routes[index]
+        _ui.update { it.copy(selectedRouteIndex = index, route = route) }
+        scope.launch {
+            val analysis = plannedRouteAnalysis(route, "plan-$index")
+            if (_ui.value.selectedRouteIndex == index && _ui.value.route === route) {
+                _ui.update { it.copy(analysis = analysis) }
+            }
+        }
     }
 
     fun clearError() { _ui.update { it.copy(error = null) } }
@@ -895,6 +918,9 @@ class NavigationSessionManager @Inject constructor(
         val origin = runCatching { GeoPoint(entity.originLat, entity.originLon) }.getOrNull() ?: route.geometry.firstOrNull()
         val isGpx = entity.providerId == "gpx" || route.providerId == "gpx"
         plannedGpxTrail = if (isGpx) route else null
+        val loadedAnalysis = withContext(container.dispatchers.default) {
+            runCatching { com.roadcopilot.road.RouteAnalyzer().analyze(loaded.request) }.getOrNull()
+        }
         _ui.update {
             it.copy(
                 planning = false, analyzing = false, error = null,
@@ -902,6 +928,7 @@ class NavigationSessionManager @Inject constructor(
                 destinationName = entity.destinationName ?: entity.name ?: "Destino",
                 originName = entity.originName, plannedSavedRouteId = entity.id,
                 plannedRoutes = listOf(route), selectedRouteIndex = 0, route = route,
+                analysis = loadedAnalysis,
                 nearbyRoads = nearbyRoadsFrom(loaded.request.corridor),
                 offlineRouteUsed = true, offlineMode = !isNetworkAvailable(), routeRanking = null,
                 notice = "Rota carregada do gestor de rotas. Toque em Iniciar navegação para navegar.",
@@ -1144,7 +1171,7 @@ class NavigationSessionManager @Inject constructor(
                     tripId = tripId, simulation = useSimulation, offlineRouteUsed = offlineRouteUsed, offlineMode = !isNetworkAvailable(),
                     origin = origin ?: route.geometry.firstOrNull(), originName = originName ?: it.originName ?: "Posição atual",
                     destination = destination, destinationName = destinationName, notice = initialNotice, error = null,
-                    gpsPosition = null, gpsBearingDegrees = null,
+                    gpsPosition = null, gpsBearingDegrees = null, gpsSpeedKmh = null,
                     currentRouteId = routeId, profileName = profile.name, profileType = profile.profileType.name,
                     snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null, plannedSavedRouteId = null,
                     nearbyRoads = nearbyRoadsFrom(request?.corridor),
@@ -1216,12 +1243,21 @@ class NavigationSessionManager @Inject constructor(
     private suspend fun onLocationFix(fix: LocationFix, simulated: Boolean) {
         if (!_ui.value.active || ending || arrivalHandled) return
         val currentTracker = tracker ?: return
+        val previousFix = lastFix
         lastFix = fix
         lastFixTimestamp = fix.timestampMillis
+        val reportedSpeedKmh = fix.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)?.takeIf { it <= 300.0 }
+        val derivedSpeedKmh = previousFix?.let { previous ->
+            val dtSeconds = (fix.timestampMillis - previous.timestampMillis) / 1000.0
+            if (dtSeconds in 0.2..10.0) {
+                (GeoMath.haversineMeters(previous.point, fix.point) / dtSeconds * 3.6).takeIf { it.isFinite() && it <= 300.0 }
+            } else null
+        }
         _ui.update {
             it.copy(
                 gpsPosition = fix.point,
                 gpsBearingDegrees = fix.bearingDegrees?.takeIf { bearing -> bearing.isFinite() },
+                gpsSpeedKmh = reportedSpeedKmh ?: derivedSpeedKmh,
             )
         }
         container.telemetry.onGpsSpeed(fix.speedMps, fix.timestampMillis)
