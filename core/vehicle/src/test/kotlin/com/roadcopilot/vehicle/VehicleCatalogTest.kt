@@ -28,6 +28,32 @@ class VehicleCatalogTest {
     }
 
     @Test
+    fun expandedCatalogCoversModernModelsForCarsVansTrucksAndMotorcycles() {
+        val ids = VehicleCatalog.entries.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        val counts = VehicleCatalog.entries.groupingBy { it.vehicleType }.eachCount()
+        assertTrue("Cars: ${counts[VehicleType.CAR]}", (counts[VehicleType.CAR] ?: 0) >= 75)
+        assertTrue("Vans: ${counts[VehicleType.VAN]}", (counts[VehicleType.VAN] ?: 0) >= 20)
+        assertTrue("Trucks: ${counts[VehicleType.TRUCK]}", (counts[VehicleType.TRUCK] ?: 0) >= 15)
+        assertTrue("Motorcycles: ${counts[VehicleType.MOTORCYCLE]}", (counts[VehicleType.MOTORCYCLE] ?: 0) >= 25)
+        val roadTypes = setOf(VehicleType.CAR, VehicleType.VAN, VehicleType.TRUCK, VehicleType.MOTORCYCLE)
+        assertTrue(VehicleCatalog.entries.filter { it.vehicleType in roadTypes }.all { (it.yearFrom ?: 0) >= 2000 })
+        assertTrue(VehicleCatalog.search("camião", type = VehicleType.TRUCK).any { it.id == "volvo-fh-460" })
+        assertTrue(VehicleCatalog.search("truck").any { it.vehicleType == VehicleType.TRUCK })
+        assertTrue(VehicleCatalog.search("carrinha", type = VehicleType.VAN).isNotEmpty())
+        assertTrue(VehicleCatalog.search("moto", type = VehicleType.MOTORCYCLE).isNotEmpty())
+        val truck = VehicleCatalog.byId("volvo-fh-460")!!
+        assertEquals(VehicleType.TRUCK, truck.vehicleType)
+        assertTrue(truck.gearCount == 12 && truck.gearRatios.size == 12 && truck.finalDriveRatio != null)
+        val invalid = VehicleCatalog.entries
+            .map { it to it.toConfig("test-${it.id}") }
+            .filter { (_, cfg) -> !cfg.isElectric }
+            .filter { (_, cfg) -> cfg.validate().isNotEmpty() }
+            .map { (entry, cfg) -> entry.id + ":" + cfg.validate() }
+        assertTrue("Invalid catalog entries: $invalid", invalid.isEmpty())
+    }
+
+    @Test
     fun searchIsAccentInsensitiveAndTypeFilterable() {
         assertTrue(VehicleCatalog.search("toyota hibrido").any { it.id == "toyota-yaris-hybrid" })
         assertTrue(VehicleCatalog.search("bicicleta montanha").any { it.vehicleType == VehicleType.BICYCLE && it.bikeType == BikeType.MOUNTAIN })

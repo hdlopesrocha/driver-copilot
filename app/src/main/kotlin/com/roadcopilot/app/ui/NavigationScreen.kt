@@ -1174,7 +1174,11 @@ private fun RouteOverviewContent(
                 when (normalizedOptions.profile) {
                     RoutingProfile.BICYCLE -> "perfil bicicleta"
                     RoutingProfile.FOOT -> "perfil a pé"
-                    RoutingProfile.CAR -> if (activeVehicleConfig.vehicleType == com.roadcopilot.vehicle.VehicleType.MOTORCYCLE) "perfil motociclo (automóvel)" else "perfil automóvel"
+                    RoutingProfile.CAR -> when (activeVehicleConfig.vehicleType) {
+                        com.roadcopilot.vehicle.VehicleType.MOTORCYCLE -> "perfil motociclo (automóvel)"
+                        com.roadcopilot.vehicle.VehicleType.TRUCK -> "perfil camião (automóvel)"
+                        else -> "perfil automóvel"
+                    }
                 },
             )
             if (normalizedOptions.avoidHighways) add("sem autoestradas")

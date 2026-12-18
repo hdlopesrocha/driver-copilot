@@ -571,6 +571,17 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   Debug APKs remain prohibited. Website, README and release notes updated to state that the
   published APK is signed and directly installable. Version bumped to 1.3.3 (versionCode 17).
 
+### Phase 29 — Expanded vehicle catalog (2000 onwards) — COMPLETE
+- `VehicleCatalog` expanded from 56 to 249 entries, all road/motor vehicle models with model years
+  from 2000 onwards: 127 cars, 35 vans, 22 trucks and 44 motorcycles, plus the existing bicycles,
+  e-bikes and e-scooters. Entries include indicative gear ratios, final drive, torque curves,
+  wheel radius, mass/load, tank capacity and consumption/energy data.
+- Added `VehicleType.TRUCK` ("Camião"/"Truck") with its own Garage filter, truck helper and heavier
+  average-speed estimate (45 km/h) in `RoutePlanPolicy`; vans are searchable as "carrinha" and all
+  road vehicles filterable by type. Garage result limit raised to 250 so the full catalog is
+  browsable. `VehicleCatalogTest` now verifies unique IDs, category coverage, years >= 2000 and
+  `VehicleConfig.validate()` for every combustion/hybrid catalog entry.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

@@ -90,10 +90,11 @@ and can be installed directly on Android.
   tracks/routes (`trkpt`/`rtept`, optional elevation), saves the current planned/active route with an
   offline snapshot, loads saved routes into the map/route screen, starts navigation offline and
   exports GPX with elevation; routes can be deleted or exported from the manager.
-- **Vehicle garage and complete catalog**: search a built-in catalog (cars, vans, motorcycles, road/
-  mountain/hybrid bicycles, e-bikes and e-scooters) with indicative gear ratios, torque curves,
-  weights, consumption/energy values and chainring/cassette teeth; add, select, edit or delete user
-  vehicles with custom properties. Room schema migrated to v5.
+- **Vehicle garage and complete catalog**: search a built-in catalog of 249 models from 2000 onwards
+  (127 cars, 35 vans, 22 trucks, 44 motorcycles, road/mountain/hybrid bicycles, e-bikes and
+  e-scooters) with indicative gear ratios, torque curves, weights, consumption/energy values and
+  chainring/cassette teeth; add, select, edit or delete user vehicles with custom properties. Trucks
+  have their own vehicle type, filter and heavier average speed estimate. Room schema migrated to v5.
 - **Vehicle selection and route types**: when planning/navigating in `Rota completa` choose the
   vehicle and route type: Recomendada, Mais curta, Menos subida (elevation gain), Estrada, Mais fácil,
   Menor consumo (vehicle energy model), Sem portagens, Sem autoestradas. Options are adapted per

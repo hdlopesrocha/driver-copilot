@@ -87,6 +87,10 @@ object RoutePlanPolicy {
             "E_BIKE" -> 21.0
             else -> if (vehicle?.bikeType == BikeType.MOUNTAIN) 15.0 else 18.0
         }
-        RoutingProfile.CAR -> if (vehicle?.vehicleType?.name == "MOTORCYCLE") 65.0 else 55.0
+        RoutingProfile.CAR -> when (vehicle?.vehicleType?.name) {
+            "MOTORCYCLE" -> 65.0
+            "TRUCK" -> 45.0
+            else -> 55.0
+        }
     }
 }

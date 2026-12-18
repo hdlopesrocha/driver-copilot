@@ -113,6 +113,7 @@ enum class TransmissionType(val labelPt: String, val labelEn: String) {
 enum class VehicleType(val labelPt: String, val labelEn: String) {
     CAR("Automóvel", "Car"),
     VAN("Furgão", "Van"),
+    TRUCK("Camião", "Truck"),
     MOTORCYCLE("Motociclo", "Motorcycle"),
     BICYCLE("Bicicleta", "Bicycle"),
     E_BIKE("Bicicleta elétrica", "E-bike"),

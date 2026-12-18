@@ -119,7 +119,7 @@ fun GarageScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
 
         SectionCard(title = "Adicionar veículo ao catálogo") {
             Text(
-                "Catálogo completo com automóveis, furgões, motociclos, bicicletas de estrada/montanha/híbridas, bicicletas elétricas e trotinetes elétricas, com relações de caixa, curvas de binário, pesos, consumos e dentes de prato/cassete indicativos. Pode editar qualquer propriedade depois de adicionar.",
+                "Catálogo completo com automóveis, furgões, camiões, motociclos, bicicletas de estrada/montanha/híbridas, bicicletas elétricas e trotinetes elétricas (modelos desde 2000), com relações de caixa, curvas de binário, pesos, consumos e dentes de prato/cassete indicativos. Pode editar qualquer propriedade depois de adicionar.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
@@ -134,7 +134,7 @@ fun GarageScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                 }
             }
             val filterType = runCatching { VehicleType.valueOf(typeFilter) }.getOrNull()
-            val results = remember(query, typeFilter) { VehicleCatalog.search(query, filterType, limit = 25) }
+            val results = remember(query, typeFilter) { VehicleCatalog.search(query, filterType, limit = 250) }
             if (results.isEmpty()) {
                 Text("Nenhum veículo do catálogo corresponde à pesquisa.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
