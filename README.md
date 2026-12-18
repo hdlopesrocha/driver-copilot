@@ -82,14 +82,19 @@ and can be installed directly on Android.
   explicit search, OSRM and Valhalla providers, alternatives, avoid preferences, GPS tracking,
   confidence-based map matching, off-route detection and recalculation (including offline
   recalculation from downloaded graphs or the active/saved route's captured OSM corridor), and route
-  snapshots for offline reuse.
+  snapshots for offline reuse. Navigation can start from the current GPS position: if that position
+  is on the route it starts from the nearest point, otherwise the route is recalculated from the GPS
+  position to the destination. In `Rota completa` the origin and destination of the planned/loaded
+  route can be edited (place search or current GPS for the origin) and the route is recalculated.
 - **Bicycle mode, GPX and route manager**: select a bicycle, e-bike or e-scooter in the garage or set
   the bicycle routing profile; route planning switches to the bicycle profile, avoids motorways,
   adjusts avoid-unpaved to road vs mountain bikes (offline A* supports bicycle routing; runtime
   graphs include bicycle-accessible cycleways/paths/tracks). The `Rotas e GPX` section imports GPX
   tracks/routes (`trkpt`/`rtept`, optional elevation), saves the current planned/active route with an
   offline snapshot, loads saved routes into the map/route screen, starts navigation offline and
-  exports GPX with elevation; routes can be deleted or exported from the manager.
+  exports GPX with elevation; routes can be deleted or exported from the manager. In GPX mode, when
+  navigation starts off the trail (or the vehicle leaves it), the app calculates the shortest
+  connector route to the nearest point on the GPX trail and then follows the remaining trail.
 - **Vehicle garage and complete catalog**: search a built-in catalog of 249 models from 2000 onwards
   (127 cars, 35 vans, 22 trucks, 44 motorcycles, road/mountain/hybrid bicycles, e-bikes and
   e-scooters) with indicative gear ratios, torque curves, weights, consumption/energy values and

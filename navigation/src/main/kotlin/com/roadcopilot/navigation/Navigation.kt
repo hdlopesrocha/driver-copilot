@@ -34,7 +34,7 @@ data class MapMatchResult(
  * combines lateral distance relative to GPS accuracy, heading agreement and motion continuity.
  * Off-route is only declared after three consecutive moving fixes far from the route.
  */
-class MapMatcher(routeGeometry: List<GeoPoint>) {
+class MapMatcher(routeGeometry: List<GeoPoint>, startProgressMeters: Double? = null) {
     private val geometry = routeGeometry.toList()
     private val cumulative = Polyline.cumulativeDistances(geometry)
     val totalMeters: Double = if (cumulative.isEmpty()) 0.0 else cumulative.last()
@@ -47,6 +47,13 @@ class MapMatcher(routeGeometry: List<GeoPoint>) {
     private var offRouteStreak = 0
     private var hasFix = false
     private var lastResult: MapMatchResult? = null
+
+    init {
+        if (startProgressMeters != null && startProgressMeters > 0.0) {
+            lastProgress = startProgressMeters.coerceIn(0.0, totalMeters)
+            hasFix = true
+        }
+    }
 
     val offRouteCount: Int get() = offRouteStreak
 
@@ -233,8 +240,9 @@ class RouteTracker(
     geometry: List<GeoPoint>,
     private val steps: List<RouteStep> = emptyList(),
     private val arrivalRadiusMeters: Double = 25.0,
+    initialProgressMeters: Double = 0.0,
 ) {
-    val matcher = MapMatcher(geometry)
+    val matcher = MapMatcher(geometry, initialProgressMeters.takeIf { it > 0.0 })
     val totalMeters: Double get() = matcher.totalMeters
 
     private var lastProgress: RouteProgress? = null

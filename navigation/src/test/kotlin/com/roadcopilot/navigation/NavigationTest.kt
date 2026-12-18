@@ -187,6 +187,16 @@ class NavigationTest {
     }
 
     @Test
+    fun trackerCanStartFromCurrentGpsPositionAlongRoute() {
+        val tracker = RouteTracker("route-seeded", route, initialProgressMeters = 500.0)
+        val progress = tracker.onFix(fixAt(505.0, 1_000, speed = 10.0))
+        assertEquals(505.0, progress.progressMeters, 6.0)
+        assertEquals(495.0, progress.distanceRemainingMeters, 6.0)
+        assertFalse(progress.offRoute)
+        assertFalse(progress.arrived)
+    }
+
+    @Test
     fun simulatorProducesRealisticFixesAlongRoute() {
         val sim = RouteSimulator(route, initialSpeedKmh = 36.0) // 10 m/s
         assertFalse(sim.finished)

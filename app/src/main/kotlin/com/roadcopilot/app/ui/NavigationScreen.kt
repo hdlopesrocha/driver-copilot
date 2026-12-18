@@ -1128,6 +1128,10 @@ private fun RouteOverviewContent(
     var destinationQuery by rememberSaveable { mutableStateOf("") }
     var selectedOrigin by remember { mutableStateOf<Pair<String, GeoPoint>?>(null) }
     var selectedDestination by remember { mutableStateOf<Pair<String, GeoPoint>?>(null) }
+    var editOriginQuery by rememberSaveable { mutableStateOf("") }
+    var editDestinationQuery by rememberSaveable { mutableStateOf("") }
+    var editOrigin by remember { mutableStateOf<Pair<String, GeoPoint>?>(null) }
+    var editDestination by remember { mutableStateOf<Pair<String, GeoPoint>?>(null) }
     var cargoDraft by rememberSaveable { mutableStateOf(if (settings.vehicleCargoKg > 0.0) formatNumber(settings.vehicleCargoKg, 0) else "") }
 
     SectionCard(title = "Veículo e tipo de rota") {
@@ -1291,6 +1295,100 @@ private fun RouteOverviewContent(
         if (navUi.active && progress?.status == com.roadcopilot.navigation.MatchStatus.OFF_ROUTE) {
             Text("Fora da rota — a recalcular…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
         }
+    }
+
+    if (!navUi.active) {
+        SectionCard(title = "Alterar origem e destino") {
+            Text(
+                "Origem atual: ${navUi.originName ?: "Posição atual"} · Destino atual: ${navUi.destinationName ?: "—"}",
+                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary,
+            )
+            if (route.providerId == "gpx") {
+                Text(
+                    "Modo GPX: ao alterar a origem é calculado o caminho mais curto até ao trilho e depois segue o trilho até ao fim. Alterar o destino recalcula um percurso rodoviário normal entre a origem e o novo destino.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "Pode alterar o ponto inicial, o ponto final ou ambos; a rota é recalculada com as opções atuais do veículo.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text("Nova origem: ${editOrigin?.first ?: "manter atual"}", style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    editOriginQuery, { editOriginQuery = it }, label = { Text("Pesquisar nova origem") },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                )
+                TextButton(onClick = { if (editOriginQuery.isNotBlank()) vm.searchPlannerOrigin(editOriginQuery) }) { Text("Procurar") }
+            }
+            originResults.take(4).forEach { place ->
+                TextButton(onClick = {
+                    val label = place.displayName.substringBefore(',').ifBlank { place.displayName }
+                    editOrigin = label to place.point
+                    editOriginQuery = place.displayName.take(60)
+                    vm.clearPlannerSearch()
+                }) { Text(place.displayName.take(100)) }
+            }
+            if (editOrigin != null) {
+                OutlinedButton(onClick = { editOrigin = null; editOriginQuery = "" }) { Text("Cancelar nova origem") }
+            }
+            OutlinedButton(
+                onClick = {
+                    vm.setRouteOriginToCurrentGps()
+                    editOrigin = null; editOriginQuery = ""; editDestination = null; editDestinationQuery = ""
+                    vm.clearPlannerSearch()
+                },
+                enabled = !navUi.planning,
+            ) { Text("Usar posição atual (GPS) como origem") }
+            Text("Novo destino: ${editDestination?.first ?: "manter atual"}", style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    editDestinationQuery, { editDestinationQuery = it }, label = { Text("Pesquisar novo destino") },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                )
+                TextButton(onClick = { if (editDestinationQuery.isNotBlank()) vm.searchPlannerDestination(editDestinationQuery) }) { Text("Procurar") }
+            }
+            destinationResults.take(4).forEach { place ->
+                TextButton(onClick = {
+                    val label = place.displayName.substringBefore(',').ifBlank { place.displayName }
+                    editDestination = label to place.point
+                    editDestinationQuery = place.displayName.take(60)
+                    vm.clearPlannerSearch()
+                }) { Text(place.displayName.take(100)) }
+            }
+            if (editDestination != null) {
+                OutlinedButton(onClick = { editDestination = null; editDestinationQuery = "" }) { Text("Cancelar novo destino") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val newOrigin = editOrigin
+                        val newDestination = editDestination
+                        if (newOrigin != null || newDestination != null) {
+                            vm.updateRouteEndpoints(
+                                origin = newOrigin?.second, originName = newOrigin?.first,
+                                destination = newDestination?.second, destinationName = newDestination?.first,
+                            )
+                            editOrigin = null; editDestination = null
+                            editOriginQuery = ""; editDestinationQuery = ""
+                            vm.clearPlannerSearch()
+                        }
+                    },
+                    enabled = (editOrigin != null || editDestination != null) && !navUi.planning,
+                ) { Text(if (navUi.planning) "A recalcular…" else "Aplicar e recalcular") }
+                OutlinedButton(onClick = {
+                    editOrigin = null; editDestination = null
+                    editOriginQuery = ""; editDestinationQuery = ""
+                    vm.clearPlannerSearch()
+                }) { Text("Limpar seleção") }
+            }
+        }
+    } else {
+        Text(
+            "Navegação ativa: a rota é recalculada automaticamente a partir da posição atual se sair da rota. Termine a navegação para alterar os pontos inicial e final.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
     val planned = navUi.plannedRoutes

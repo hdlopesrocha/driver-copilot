@@ -45,6 +45,7 @@ import com.roadcopilot.gear.RoadContext
 import com.roadcopilot.gear.UpcomingCurveInfo
 import com.roadcopilot.gear.VehicleOperatingState
 import com.roadcopilot.geo.BoundingBox
+import com.roadcopilot.geo.GeoMath
 import com.roadcopilot.geo.GeoPoint
 import com.roadcopilot.geo.LocationFix
 import com.roadcopilot.geo.Polyline
@@ -70,6 +71,7 @@ import com.roadcopilot.offlinemaps.GeometryJson
 import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.DrivingProfileEngine
 import com.roadcopilot.routing.GpxCodec
+import com.roadcopilot.routing.GpxJoinPlanner
 import com.roadcopilot.routing.OsrmRoutingProvider
 import com.roadcopilot.routing.Route
 import com.roadcopilot.routing.RouteRequest
@@ -118,6 +120,20 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
 
+private const val ROUTE_ON_ROUTE_TOLERANCE_METERS = 40.0
+
+private data class PreparedRouteStart(
+    val route: Route,
+    val gpxTrail: Route? = null,
+    val initialProgressMeters: Double = 0.0,
+    val offlineRouteUsed: Boolean = false,
+    val notice: String? = null,
+    val origin: GeoPoint? = null,
+    val originName: String? = null,
+    val destination: GeoPoint,
+    val destinationName: String,
+)
+
 private val DIAGNOSTIC_PARAMETERS = listOf(
     ParameterId.CONTROL_MODULE_VOLTAGE, ParameterId.COOLANT_TEMPERATURE, ParameterId.ENGINE_OIL_TEMPERATURE,
     ParameterId.STFT_BANK1, ParameterId.LTFT_BANK1, ParameterId.ENGINE_LOAD, ParameterId.INTAKE_MANIFOLD_PRESSURE,
@@ -133,6 +149,7 @@ data class NavigationUiState(
     val destinationName: String? = null,
     val originName: String? = null,
     val plannedSavedRouteId: String? = null,
+    val origin: GeoPoint? = null,
     val destination: GeoPoint? = null,
     val plannedRoutes: List<Route> = emptyList(),
     val selectedRouteIndex: Int = 0,
@@ -177,6 +194,10 @@ class NavigationSessionManager @Inject constructor(
     /** OSM corridor captured with the active route snapshot, used as an offline fallback for recalculation. */
     private var activeCorridor: OsmCorridor? = null
     private var activeCorridorGraph: OfflineRoadGraph? = null
+    /** Original GPX trail for the active GPX navigation session (used to rejoin on deviation). */
+    private var activeGpxTrail: Route? = null
+    /** Original GPX trail for a route loaded/planned in Rota completa before navigation starts. */
+    private var plannedGpxTrail: Route? = null
     private var destinationName: String? = null
     private var destinationPoint: GeoPoint? = null
     private var generation = 0L
@@ -284,13 +305,19 @@ class NavigationSessionManager @Inject constructor(
         return if (strategy in supported) strategy else RouteStrategy.BALANCED
     }
 
-    /** Builds a local routing graph from the active route's captured OSM corridor as an offline fallback. */
+    /** Builds a local routing graph from a captured OSM corridor as an offline fallback. */
     private suspend fun routeViaActiveCorridor(request: RouteRequest, corridor: OsmCorridor): Result<RouteResponse> =
         withContext(container.dispatchers.default) {
             runCatching {
-                val graph = activeCorridorGraph ?: OfflineGraphBuilder.build(
-                    corridor, "Rota guardada", container.time.nowMillis(), "route_snapshot",
-                ).also { activeCorridorGraph = it }
+                val graph = if (corridor === activeCorridor) {
+                    activeCorridorGraph ?: OfflineGraphBuilder.build(
+                        corridor, "Rota guardada", container.time.nowMillis(), "route_snapshot",
+                    ).also { activeCorridorGraph = it }
+                } else {
+                    OfflineGraphBuilder.build(
+                        corridor, "Rota guardada", container.time.nowMillis(), "route_snapshot",
+                    )
+                }
                 if (graph.edges.isEmpty()) error("os dados rodoviários da rota guardada não contêm estradas utilizáveis")
                 val result = OfflineRouter(graph).route(request).getOrThrow()
                 RouteResponse(primary = result.route, alternatives = result.alternatives, providerId = container.offlineRoutingProvider.id)
@@ -300,19 +327,20 @@ class NavigationSessionManager @Inject constructor(
     /**
      * Calculates routes using the configured online provider and/or offline downloaded graphs.
      * When [allowSnapshotCorridor] is true (deviation recalculation) the active route's captured OSM
-     * corridor is also used as a local fallback graph, so a saved/active route can still reroute
-     * offline even without a separately downloaded map region.
+     * corridor (or [corridorOverride], e.g. from a loaded saved route) is also used as a local
+     * fallback graph, so a saved/active route can still reroute offline even without a separately
+     * downloaded map region.
      */
     private suspend fun calculateRoutes(
         origin: GeoPoint, destination: GeoPoint, settings: AppSettings, allowSnapshotCorridor: Boolean = false,
-        vehicleOverride: VehicleConfig? = null,
+        vehicleOverride: VehicleConfig? = null, corridorOverride: OsmCorridor? = null,
     ): Triple<RouteResponse, Boolean, String?> {
         val online = settings.onlineServicesEnabled && isNetworkAvailable()
         val language = container.activePolicy.language
         val vehicle = vehicleOverride ?: runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
         val request = routeRequest(origin, destination, settings, language, vehicle)
         val providerGraphAvailable = runCatching { container.offlineRoutingProvider.hasOfflineGraph() }.getOrDefault(false)
-        val corridorFallbackAvailable = allowSnapshotCorridor && activeCorridor != null
+        val corridorFallbackAvailable = allowSnapshotCorridor && (activeCorridor != null || corridorOverride != null)
         val offlineGraphAvailable = providerGraphAvailable || corridorFallbackAvailable
         val bicycleNotice = when {
             request.profile != RoutingProfile.BICYCLE -> ""
@@ -337,7 +365,7 @@ class NavigationSessionManager @Inject constructor(
         suspend fun routeOffline(): Result<RouteResponse> {
             val downloaded = container.offlineRoutingProvider.route(request)
             if (downloaded.isSuccess || !allowSnapshotCorridor) return downloaded
-            val corridor = activeCorridor ?: return downloaded
+            val corridor = activeCorridor ?: corridorOverride ?: return downloaded
             val snapshot = routeViaActiveCorridor(request, corridor)
             if (snapshot.isSuccess) return snapshot
             val providerError = downloaded.exceptionOrNull()
@@ -396,6 +424,146 @@ class NavigationSessionManager @Inject constructor(
         throw IllegalStateException("Não foi possível ${if (recalc) "recalcular" else "calcular"} a rota: ${onlineError?.message ?: "erro desconhecido"}")
     }
 
+    private fun formatMetersShort(meters: Double): String =
+        if (meters >= 1000.0) String.format(Locale.US, "%.1f km", meters / 1000.0)
+        else "${meters.roundToInt()} m"
+
+    private fun shortestRoute(response: RouteResponse): Route =
+        (listOf(response.primary) + response.alternatives).minByOrNull { it.distanceMeters } ?: response.primary
+
+    /**
+     * Starts a GPX trail from [origin]: when already on the trail it trims the trail to that point;
+     * otherwise it calculates the shortest connector route to the nearest trail point and appends
+     * the remaining trail.
+     */
+    private suspend fun buildGpxJoinRoute(
+        trailRoute: Route,
+        origin: GeoPoint,
+        settings: AppSettings,
+        allowSnapshotCorridor: Boolean,
+        corridorOverride: OsmCorridor?,
+        language: String,
+    ): Triple<Route, Boolean, String?> {
+        val total = Polyline.lengthMeters(trailRoute.geometry)
+        if (total < 1.0) error("O trilho GPX é demasiado curto.")
+        val join = GpxJoinPlanner.findJoin(trailRoute.geometry, origin, ROUTE_ON_ROUTE_TOLERANCE_METERS)
+        if (join.onTrail) {
+            val trimmed = GpxJoinPlanner.trimRouteToStart(trailRoute, join.alongMeters, language)
+            val notice = if (trimmed === trailRoute) null else "Início no trilho GPX na posição atual."
+            return Triple(trimmed, true, notice)
+        }
+        val snapPoint = join.projection.snappedPoint
+        if (GeoMath.haversineMeters(origin, snapPoint) < 0.5) {
+            val trimmed = GpxJoinPlanner.trimRouteToStart(trailRoute, join.alongMeters, language)
+            return Triple(trimmed, true, "Início no trilho GPX na posição atual.")
+        }
+        val (response, offlineUsed, rawNotice) = calculateRoutes(
+            origin, snapPoint, settings, allowSnapshotCorridor = allowSnapshotCorridor,
+            corridorOverride = corridorOverride,
+        )
+        val connector = shortestRoute(response)
+        val joined = GpxJoinPlanner.joinWithConnector(trailRoute, connector, join.alongMeters, language)
+        val connectorNotice = "Caminho mais curto até ao trilho GPX calculado (${formatMetersShort(connector.distanceMeters)})."
+        val notice = listOfNotNull(connectorNotice, rawNotice?.takeIf { it.isNotBlank() }).joinToString(" ")
+        return Triple(joined, offlineUsed, notice)
+    }
+
+    /**
+     * Prepares a route for navigation from the current GPS position. Normal routes start at the
+     * nearest point when the GPS is on the route, or are recalculated from the GPS position to the
+     * destination when off route. GPX routes join the trail via the shortest connector path.
+     */
+    private suspend fun prepareStartRoute(
+        route: Route,
+        destination: GeoPoint,
+        destinationName: String,
+        gpxTrailCandidate: Route?,
+        savedCorridor: OsmCorridor?,
+    ): PreparedRouteStart {
+        val settings = container.settingsRepository.current()
+        val language = container.activePolicy.language
+        val trail = gpxTrailCandidate ?: if (route.providerId == "gpx") route else null
+        val gps = if (settings.developerMode && settings.simulationEnabled) null else currentOrigin()
+        if (gps != null) {
+            if (trail != null) {
+                val trailDestination = trail.geometry.lastOrNull() ?: destination
+                val (joined, offlineUsed, notice) = buildGpxJoinRoute(
+                    trail, gps, settings, allowSnapshotCorridor = savedCorridor != null,
+                    corridorOverride = savedCorridor, language = language,
+                )
+                return PreparedRouteStart(
+                    route = joined, gpxTrail = trail, initialProgressMeters = 0.0,
+                    offlineRouteUsed = offlineUsed, notice = notice, origin = gps, originName = "Posição atual",
+                    destination = trailDestination, destinationName = destinationName,
+                )
+            }
+            val projection = GpxJoinPlanner.onRoute(route.geometry, gps, ROUTE_ON_ROUTE_TOLERANCE_METERS)
+            if (projection != null) {
+                return PreparedRouteStart(
+                    route = route, gpxTrail = null, initialProgressMeters = projection.alongMeters,
+                    offlineRouteUsed = _ui.value.offlineRouteUsed, notice = "Início na posição atual do GPS.",
+                    origin = gps, originName = "Posição atual",
+                    destination = destination, destinationName = destinationName,
+                )
+            }
+            val (response, offlineUsed, rawNotice) = calculateRoutes(
+                gps, destination, settings, allowSnapshotCorridor = savedCorridor != null, corridorOverride = savedCorridor,
+            )
+            val notice = listOfNotNull("Rota recalculada a partir da posição atual do GPS.", rawNotice?.takeIf { it.isNotBlank() })
+                .joinToString(" ")
+            return PreparedRouteStart(
+                route = response.primary, gpxTrail = null, initialProgressMeters = 0.0,
+                offlineRouteUsed = offlineUsed, notice = notice, origin = gps, originName = "Posição atual",
+                destination = destination, destinationName = destinationName,
+            )
+        }
+        return PreparedRouteStart(
+            route = route, gpxTrail = trail, initialProgressMeters = 0.0,
+            offlineRouteUsed = _ui.value.offlineRouteUsed, notice = null,
+            origin = _ui.value.origin ?: route.geometry.firstOrNull(),
+            originName = _ui.value.originName ?: "Posição atual",
+            destination = destination, destinationName = destinationName,
+        )
+    }
+
+    /** Plans a GPX route from [origin], joining the trail by the shortest connector when needed. */
+    private suspend fun planGpxRouteFromTrail(
+        trailRoute: Route,
+        origin: GeoPoint,
+        originName: String,
+        destinationName: String,
+    ) {
+        if (_ui.value.active || _ui.value.planning) return
+        val trailEnd = trailRoute.geometry.lastOrNull() ?: return
+        val language = container.activePolicy.language
+        _ui.update {
+            it.copy(
+                planning = true, error = null, notice = null, origin = origin, originName = originName,
+                destination = trailEnd, destinationName = destinationName, plannedSavedRouteId = null,
+                plannedRoutes = emptyList(), route = null, analysis = null, routeRanking = null,
+            )
+        }
+        runCatching {
+            val settings = container.settingsRepository.current()
+            buildGpxJoinRoute(
+                trailRoute, origin, settings, allowSnapshotCorridor = false,
+                corridorOverride = null, language = language,
+            )
+        }.onSuccess { (route, offlineUsed, notice) ->
+            plannedGpxTrail = trailRoute
+            _ui.update {
+                it.copy(
+                    planning = false, plannedRoutes = listOf(route), selectedRouteIndex = 0, route = route,
+                    origin = origin, originName = originName, destination = trailEnd, destinationName = destinationName,
+                    offlineRouteUsed = offlineUsed, offlineMode = !isNetworkAvailable(), notice = notice, error = null,
+                    routeRanking = null, plannedSavedRouteId = null,
+                )
+            }
+        }.onFailure { e ->
+            _ui.update { it.copy(planning = false, error = e.message ?: "Falha ao juntar ao trilho GPX.") }
+        }
+    }
+
     suspend fun planRoute(
         destination: GeoPoint,
         name: String,
@@ -408,11 +576,12 @@ class NavigationSessionManager @Inject constructor(
             return
         }
         val originName = originNameOverride?.takeIf { it.isNotBlank() } ?: if (originOverride == null) "Posição atual" else "Origem selecionada"
+        plannedGpxTrail = null
         _ui.update {
             it.copy(
-                planning = true, error = null, notice = null, destination = destination, destinationName = name,
-                originName = originName, plannedSavedRouteId = null, plannedRoutes = emptyList(), route = null, analysis = null,
-                routeRanking = null,
+                planning = true, error = null, notice = null, origin = origin, destination = destination,
+                destinationName = name, originName = originName, plannedSavedRouteId = null,
+                plannedRoutes = emptyList(), route = null, analysis = null, routeRanking = null,
             )
         }
         var rallyModeActive = false
@@ -432,7 +601,7 @@ class NavigationSessionManager @Inject constructor(
                 it.copy(
                     planning = false, plannedRoutes = routes, selectedRouteIndex = recommendedIndex, route = routes[recommendedIndex],
                     offlineRouteUsed = offlineUsed, offlineMode = !isNetworkAvailable(), notice = notice, error = null, routeRanking = ranking,
-                    originName = originName,
+                    origin = origin, originName = originName, destination = destination, destinationName = name,
                 )
             }
         }.onFailure { e ->
@@ -444,10 +613,53 @@ class NavigationSessionManager @Inject constructor(
     fun replanCurrentRoute() {
         val ui = _ui.value
         if (ui.active || ui.planning) return
-        val dest = ui.destination ?: return
+        val currentRoute = ui.route ?: ui.plannedRoutes.getOrNull(ui.selectedRouteIndex)
+        val dest = ui.destination ?: currentRoute?.geometry?.lastOrNull() ?: return
         val name = ui.destinationName ?: "Destino"
-        val origin = ui.route?.geometry?.firstOrNull() ?: ui.plannedRoutes.getOrNull(ui.selectedRouteIndex)?.geometry?.firstOrNull()
-        scope.launch { planRoute(dest, name, originOverride = origin, originNameOverride = ui.originName) }
+        val origin = ui.origin ?: currentRoute?.geometry?.firstOrNull()
+        val trail = plannedGpxTrail ?: if (currentRoute?.providerId == "gpx") currentRoute else null
+        if (trail != null && origin != null && GeoMath.haversineMeters(dest, trail.geometry.last()) <= 1.0) {
+            scope.launch { planGpxRouteFromTrail(trail, origin, ui.originName ?: "Posição atual", name) }
+        } else {
+            scope.launch { planRoute(dest, name, originOverride = origin, originNameOverride = ui.originName) }
+        }
+    }
+
+    /** Changes the origin and/or destination of the currently planned route and recalculates it. */
+    fun updateRouteEndpoints(
+        origin: GeoPoint? = null, originName: String? = null,
+        destination: GeoPoint? = null, destinationName: String? = null,
+    ) {
+        val ui = _ui.value
+        if (ui.active) {
+            _ui.update { it.copy(error = "Termine a navegação para alterar os pontos da rota.") }
+            return
+        }
+        if (ui.planning) return
+        val currentRoute = ui.route ?: ui.plannedRoutes.getOrNull(ui.selectedRouteIndex)
+        val currentDest = ui.destination ?: currentRoute?.geometry?.lastOrNull() ?: return
+        val currentOrigin = ui.origin ?: currentRoute?.geometry?.firstOrNull() ?: return
+        val newOrigin = origin ?: currentOrigin
+        val newOriginName = originName?.takeIf { it.isNotBlank() } ?: if (origin != null) "Origem selecionada" else (ui.originName ?: "Posição atual")
+        val newDest = destination ?: currentDest
+        val newDestName = destinationName?.takeIf { it.isNotBlank() } ?: (ui.destinationName ?: "Destino")
+        val destChanged = GeoMath.haversineMeters(newDest, currentDest) > 1.0
+        val trail = plannedGpxTrail ?: if (currentRoute?.providerId == "gpx") currentRoute else null
+        if (trail != null && !destChanged) {
+            scope.launch { planGpxRouteFromTrail(trail, newOrigin, newOriginName, newDestName) }
+        } else {
+            scope.launch { planRoute(newDest, newDestName, originOverride = newOrigin, originNameOverride = newOriginName) }
+        }
+    }
+
+    /** Recalculates the current planned route with its origin at the current GPS position. */
+    fun updateRouteOriginToCurrentGps() {
+        val gps = currentOrigin()
+        if (gps == null) {
+            _ui.update { it.copy(error = "Posição atual desconhecida. Ative a localização e aguarde um sinal GPS.") }
+            return
+        }
+        updateRouteEndpoints(origin = gps, originName = "Posição atual")
     }
 
     /** Scores route alternatives locally (geometry, curve/hazard analysis, weather, memory, learned fuel). */
@@ -506,24 +718,71 @@ class NavigationSessionManager @Inject constructor(
 
     suspend fun startNavigation() {
         if (_ui.value.active || _ui.value.planning) return
-        val route = _ui.value.plannedRoutes.getOrNull(_ui.value.selectedRouteIndex) ?: _ui.value.route ?: return
-        val dest = _ui.value.destination ?: return
-        beginSession(route, _ui.value.destinationName ?: "Destino", dest, precomputedAnalysis = null, offlineRouteUsed = _ui.value.offlineRouteUsed, initialNotice = _ui.value.notice)
+        val ui = _ui.value
+        val route = ui.plannedRoutes.getOrNull(ui.selectedRouteIndex) ?: ui.route ?: return
+        val dest = ui.destination ?: route.geometry.lastOrNull() ?: return
+        val destName = ui.destinationName ?: "Destino"
+        val trail = plannedGpxTrail ?: if (route.providerId == "gpx") route else null
+        val prepared = runCatching {
+            prepareStartRoute(route, dest, destName, trail, savedCorridor = null)
+        }.getOrElse { e ->
+            _ui.update { it.copy(error = e.message ?: "Não foi possível preparar a rota a partir da posição atual.") }
+            return
+        }
+        _ui.update {
+            it.copy(
+                plannedRoutes = listOf(prepared.route), selectedRouteIndex = 0, route = prepared.route,
+                origin = prepared.origin, originName = prepared.originName,
+                destination = prepared.destination, destinationName = prepared.destinationName,
+            )
+        }
+        beginSession(
+            prepared.route, destName, prepared.destination, precomputedAnalysis = null,
+            offlineRouteUsed = prepared.offlineRouteUsed, initialNotice = prepared.notice ?: ui.notice,
+            existingRouteId = null, initialProgressMeters = prepared.initialProgressMeters,
+            gpxTrailRoute = prepared.gpxTrail, origin = prepared.origin, originName = prepared.originName,
+        )
     }
 
-    /** Starts navigation from a saved route snapshot with zero network access (local analysis). */
+    /** Starts navigation from a saved route snapshot; joins the current GPS position or the GPX trail when needed. */
     suspend fun startSavedRoute(entity: RouteEntity) {
         if (_ui.value.active) return
-        _ui.update { it.copy(analyzing = true, error = null, notice = null, destinationName = entity.destinationName ?: entity.name ?: "Destino") }
-        runCatching {
+        val destName = entity.destinationName ?: entity.name ?: "Destino"
+        _ui.update { it.copy(analyzing = true, error = null, notice = null, destinationName = destName) }
+        val preparedResult = runCatching {
             val loaded = container.snapshotStore.load(entity) ?: error("O instantâneo offline desta rota não está disponível.")
-            val analysis = withContext(container.dispatchers.default) { com.roadcopilot.road.RouteAnalyzer().analyze(loaded.request) }
             val dest = GeoPoint(entity.destLat, entity.destLon)
-            loaded.route to analysis to dest
-        }.onSuccess { (pair, dest) ->
-            val (route, analysis) = pair
-            _ui.update { it.copy(analyzing = false, destination = dest) }
-            beginSession(route, entity.destinationName ?: entity.name ?: "Destino", dest, precomputedAnalysis = analysis, offlineRouteUsed = true, initialNotice = "Rota guardada carregada offline.", existingRouteId = entity.id)
+            val isGpx = entity.providerId == "gpx" || loaded.route.providerId == "gpx"
+            val trail = if (isGpx) loaded.route else null
+            val prepared = prepareStartRoute(loaded.route, dest, destName, trail, loaded.request.corridor)
+            loaded to prepared
+        }
+        preparedResult.onSuccess { (loaded, prepared) ->
+            val reuseSavedAnalysis = prepared.route === loaded.route
+            _ui.update {
+                it.copy(
+                    analyzing = false, destination = prepared.destination, origin = prepared.origin,
+                    originName = prepared.originName, destinationName = destName,
+                )
+            }
+            if (reuseSavedAnalysis) {
+                val analysis = withContext(container.dispatchers.default) {
+                    com.roadcopilot.road.RouteAnalyzer().analyze(loaded.request)
+                }
+                beginSession(
+                    prepared.route, destName, prepared.destination, precomputedAnalysis = analysis,
+                    offlineRouteUsed = true, initialNotice = prepared.notice ?: "Rota guardada carregada offline.",
+                    existingRouteId = entity.id, initialProgressMeters = prepared.initialProgressMeters,
+                    gpxTrailRoute = prepared.gpxTrail, origin = prepared.origin, originName = prepared.originName,
+                )
+            } else {
+                beginSession(
+                    prepared.route, destName, prepared.destination, precomputedAnalysis = null,
+                    offlineRouteUsed = prepared.offlineRouteUsed, initialNotice = prepared.notice,
+                    existingRouteId = null, initialProgressMeters = prepared.initialProgressMeters,
+                    gpxTrailRoute = prepared.gpxTrail, origin = prepared.origin, originName = prepared.originName,
+                )
+            }
         }.onFailure { e ->
             _ui.update { it.copy(analyzing = false, error = e.message ?: "Não foi possível carregar a rota guardada.") }
         }
@@ -592,10 +851,14 @@ class NavigationSessionManager @Inject constructor(
         }
         val route = loaded.route
         val dest = GeoPoint(entity.destLat, entity.destLon)
+        val origin = runCatching { GeoPoint(entity.originLat, entity.originLon) }.getOrNull() ?: route.geometry.firstOrNull()
+        val isGpx = entity.providerId == "gpx" || route.providerId == "gpx"
+        plannedGpxTrail = if (isGpx) route else null
         _ui.update {
             it.copy(
                 planning = false, analyzing = false, error = null,
-                destination = dest, destinationName = entity.destinationName ?: entity.name ?: "Destino",
+                origin = origin, destination = dest,
+                destinationName = entity.destinationName ?: entity.name ?: "Destino",
                 originName = entity.originName, plannedSavedRouteId = entity.id,
                 plannedRoutes = listOf(route), selectedRouteIndex = 0, route = route,
                 offlineRouteUsed = true, offlineMode = !isNetworkAvailable(), routeRanking = null,
@@ -751,6 +1014,8 @@ class NavigationSessionManager @Inject constructor(
     private suspend fun beginSession(
         route: Route, destinationName: String, destination: GeoPoint, precomputedAnalysis: RouteAnalysis?,
         offlineRouteUsed: Boolean, initialNotice: String?, existingRouteId: String? = null,
+        initialProgressMeters: Double = 0.0, gpxTrailRoute: Route? = null,
+        origin: GeoPoint? = null, originName: String? = null,
     ) {
         if (_ui.value.active || ending) return
         ending = false
@@ -777,11 +1042,13 @@ class NavigationSessionManager @Inject constructor(
             this.destinationPoint = destination
             activeCorridor = request?.corridor
             activeCorridorGraph = null
+            activeGpxTrail = gpxTrailRoute
+            plannedGpxTrail = null
             persistRouteAndAnalysis(route, routeId, destinationName, request, analysis)
             container.snapshotStore.snapshotFile(routeId).let { if (request != null && !it.exists()) runCatching { container.snapshotStore.save(routeId, request!!, container.time.nowMillis(), rallyMode = route.rallyMode) } }
 
             activeRoute = route; activeAnalysis = analysis; activeRouteId = routeId
-            tracker = RouteTracker(routeId, route.geometry, route.steps)
+            tracker = RouteTracker(routeId, route.geometry, route.steps, initialProgressMeters = initialProgressMeters)
             generation += 1
             container.copilotEngine.onRoute(analysis, generation)
             container.gearAdvisor.reset(); container.setGearResult(null)
@@ -833,6 +1100,7 @@ class NavigationSessionManager @Inject constructor(
                 it.copy(
                     active = true, analyzing = false, route = route, analysis = analysis, progress = null, routeGeneration = generation,
                     tripId = tripId, simulation = useSimulation, offlineRouteUsed = offlineRouteUsed, offlineMode = !isNetworkAvailable(),
+                    origin = origin ?: route.geometry.firstOrNull(), originName = originName ?: it.originName ?: "Posição atual",
                     destination = destination, destinationName = destinationName, notice = initialNotice, error = null,
                     currentRouteId = routeId, profileName = profile.name, profileType = profile.profileType.name,
                     snapshot = container.copilotEngine.snapshot.value, plannedRoutes = listOf(route), routeRanking = null, plannedSavedRouteId = null,
@@ -849,7 +1117,7 @@ class NavigationSessionManager @Inject constructor(
                 runCatching { container.connectObd() }
             }
             updateCarBridge(null)
-            if (useSimulation) startSimulation(route) else startRealLocation()
+            if (useSimulation) startSimulation(route, initialProgressMeters) else startRealLocation()
         } catch (e: Exception) {
             ending = false
             activeRoute = null; activeAnalysis = null; tracker = null
@@ -883,10 +1151,10 @@ class NavigationSessionManager @Inject constructor(
         }
     }
 
-    private fun startSimulation(route: Route) {
+    private fun startSimulation(route: Route, startOffsetMeters: Double = 0.0) {
         locationJob?.cancel(); locationJob = null; gpsLostJob?.cancel(); gpsLostJob = null
         simJob?.cancel()
-        val simulator = RouteSimulator(route.geometry, startOffsetMeters = 0.0, initialSpeedKmh = container.simulatorSpeedKmh)
+        val simulator = RouteSimulator(route.geometry, startOffsetMeters = startOffsetMeters, initialSpeedKmh = container.simulatorSpeedKmh)
         simJob = scope.launch {
             while (isActive) {
                 delay(1_000)
@@ -1323,8 +1591,24 @@ class NavigationSessionManager @Inject constructor(
             val settings = container.settingsRepository.current()
             val origin = lastFix?.point ?: Polyline.pointAt(activeRoute?.geometry ?: return, previous.progressMeters)
             val dest = destinationPoint ?: return
-            val (response, offlineUsed, notice) = calculateRoutes(origin, dest, settings, allowSnapshotCorridor = true)
-            val route = response.primary
+            val trail = activeGpxTrail
+            val route: Route
+            val offlineUsed: Boolean
+            val notice: String?
+            if (trail != null) {
+                val joined = buildGpxJoinRoute(
+                    trail, origin, settings, allowSnapshotCorridor = true, corridorOverride = null,
+                    language = container.activePolicy.language,
+                )
+                route = joined.first
+                offlineUsed = joined.second
+                notice = joined.third
+            } else {
+                val (response, usedOffline, rawNotice) = calculateRoutes(origin, dest, settings, allowSnapshotCorridor = true)
+                route = response.primary
+                offlineUsed = usedOffline
+                notice = rawNotice
+            }
             val newRouteId = "route-" + container.time.nowMillis()
             destinationPoint = dest
             val fallbackCorridor = activeCorridor
@@ -1342,11 +1626,13 @@ class NavigationSessionManager @Inject constructor(
             arrivalHandled = false
             previousObservedGear = null
             announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
+            val defaultNotice = if (trail != null) "Rota recalculada até ao trilho GPX." else "Rota recalculada."
             _ui.update {
                 it.copy(
                     route = route, analysis = analysis, routeGeneration = generation, currentRouteId = newRouteId,
-                    plannedRoutes = listOf(route), notice = notice ?: "Rota recalculada.",
+                    plannedRoutes = listOf(route), notice = notice ?: defaultNotice,
                     offlineRouteUsed = offlineUsed, routeRanking = null,
+                    origin = origin, originName = "Posição atual", destination = dest,
                 )
             }
         } catch (e: Exception) {
@@ -1426,6 +1712,7 @@ class NavigationSessionManager @Inject constructor(
         container.gearAdvisor.reset(); container.setGearResult(null)
         tracker = null; activeRoute = null; activeAnalysis = null; activeRouteId = null
         activeCorridor = null; activeCorridorGraph = null
+        activeGpxTrail = null; plannedGpxTrail = null
         destinationName = null; destinationPoint = null
         container.currentProgressMeters = 0.0
         NavigationService.stop(context)

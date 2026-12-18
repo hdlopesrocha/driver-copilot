@@ -50,7 +50,7 @@ fun RoutesScreen(
     ScreenColumn(modifier) {
         SectionCard(title = "Importar GPX e guardar a rota atual") {
             Text(
-                "Importe um ficheiro GPX (trilho ou rota) para o gestor de rotas ou guarde a rota planeada/ativa atual com um instantâneo offline. As rotas importadas podem ser carregadas no mapa, iniciadas e exportadas novamente em GPX.",
+                "Importe um ficheiro GPX (trilho ou rota) para o gestor de rotas ou guarde a rota planeada/ativa atual com um instantâneo offline. As rotas importadas podem ser carregadas no mapa, ter os pontos inicial/final alterados em Rota completa, iniciadas e exportadas novamente em GPX. Em modo GPX, ao iniciar fora do trilho é calculado o caminho mais curto para se juntar ao trilho.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -120,7 +120,7 @@ fun RoutesScreen(
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = { vm.loadSavedRoute(route); onOpenRouteOverview() }, enabled = !navUi.active && route.isOfflineCapable) {
-                            Text("Carregar no mapa")
+                            Text("Carregar / editar pontos")
                         }
                         OutlinedButton(onClick = { vm.startSavedRoute(route); onOpenMap() }, enabled = !navUi.active && route.isOfflineCapable) {
                             Text("Navegar")

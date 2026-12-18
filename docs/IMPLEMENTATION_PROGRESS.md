@@ -582,6 +582,22 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   browsable. `VehicleCatalogTest` now verifies unique IDs, category coverage, years >= 2000 and
   `VehicleConfig.validate()` for every combustion/hybrid catalog entry.
 
+### Phase 30 — GPS start, editable route endpoints and GPX trail joining — COMPLETE
+- Starting navigation now checks the current GPS position for planned and saved routes: when on
+  the route it seeds the tracker at the nearest along-track point, and when off the route it
+  recalculates from the current GPS position to the destination (using the saved snapshot corridor
+  when available). Off-route automatic recalculation continues during navigation.
+- `Rota completa` now exposes origin/destination editing for the current route (place search for
+  both points and "Usar posição atual (GPS) como origem"), with recalculation using the active
+  vehicle/strategy options. Saved routes can be loaded with "Carregar / editar pontos".
+- Added `GpxJoinPlanner` (`findJoin`, `onRoute`, `trimRouteToStart`, `joinWithConnector`): in GPX
+  mode starting or deviating off the trail calculates the shortest connector route to the nearest
+  trail point and prepends it to the remaining GPX trail; when already on the trail it trims the
+  trail to the current position. Both start and off-route recalculation use this join logic, and
+  the nature of the GPX steps remains in the route with a localized join instruction.
+- Tests added for GPX joining/trimming and for seeded current-position tracking; `:routing:test`,
+  `:navigation:test` and `:app:compileDebugKotlin` verified.
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

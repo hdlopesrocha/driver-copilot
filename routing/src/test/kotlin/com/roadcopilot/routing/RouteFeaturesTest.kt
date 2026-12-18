@@ -114,6 +114,52 @@ class RouteFeaturesTest {
     }
 
     @Test
+    fun gpxJoinFindsNearestPointAndCombinesConnectorWithRemainingTrail() {
+        val start = com.roadcopilot.geo.GeoPoint(38.70, -9.14)
+        val trailGeometry = (0..10).map { i ->
+            com.roadcopilot.geo.GeoMath.destination(start, 90.0, i * 100.0)
+        }
+        val trail = GpxCodec.toRoute(
+            GpxTrack("Trilho", trailGeometry.map { GpxTrackPoint(it.latitude, it.longitude) }),
+            RoutingProfile.CAR, speedKmh = 40.0,
+        )
+        val nearPoint = com.roadcopilot.geo.GeoMath.destination(
+            com.roadcopilot.geo.GeoMath.destination(start, 90.0, 500.0), 0.0, 10.0,
+        )
+        val onTrail = GpxJoinPlanner.findJoin(trailGeometry, nearPoint)
+        assertTrue(onTrail.onTrail)
+        assertEquals(500.0, onTrail.alongMeters, 5.0)
+        assertEquals(10.0, onTrail.distanceToTrailMeters, 2.0)
+        assertNotNull(GpxJoinPlanner.onRoute(trailGeometry, nearPoint))
+        val trimmed = GpxJoinPlanner.trimRouteToStart(trail, onTrail.alongMeters)
+        assertEquals(500.0, trimmed.distanceMeters, 10.0)
+        assertEquals(ManeuverType.DEPART, trimmed.steps.first().maneuverType)
+        assertEquals(ManeuverType.ARRIVE, trimmed.steps.last().maneuverType)
+        assertEquals(trail.geometry.last(), trimmed.geometry.last())
+
+        val offPoint = com.roadcopilot.geo.GeoMath.destination(
+            com.roadcopilot.geo.GeoMath.destination(start, 90.0, 500.0), 0.0, 300.0,
+        )
+        val off = GpxJoinPlanner.findJoin(trailGeometry, offPoint)
+        assertFalse(off.onTrail)
+        assertNull(GpxJoinPlanner.onRoute(trailGeometry, offPoint))
+        val connector = GpxCodec.toRoute(
+            GpxTrack("Ligação", listOf(
+                GpxTrackPoint(offPoint.latitude, offPoint.longitude),
+                GpxTrackPoint(off.projection.snappedPoint.latitude, off.projection.snappedPoint.longitude),
+            )),
+            RoutingProfile.CAR, speedKmh = 30.0,
+        )
+        val joined = GpxJoinPlanner.joinWithConnector(trail, connector, off.alongMeters)
+        assertEquals("gpx", joined.providerId)
+        assertEquals(offPoint.latitude, joined.geometry.first().latitude, 1e-5)
+        assertEquals(trail.geometry.last().latitude, joined.geometry.last().latitude, 1e-6)
+        assertTrue(joined.distanceMeters > connector.distanceMeters + 400.0)
+        assertEquals(ManeuverType.ARRIVE, joined.steps.last().maneuverType)
+        assertTrue(joined.steps.any { it.maneuverType == ManeuverType.CONTINUE && it.instruction.contains("trilho") })
+    }
+
+    @Test
     fun gpxEncodeRoundTripsGeometryAndName() {
         val geometry = listOf(
             com.roadcopilot.geo.GeoPoint(38.72, -9.14),

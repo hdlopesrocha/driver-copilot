@@ -213,6 +213,15 @@ class AppViewModel @Inject constructor(
 
     fun replanCurrentRoute() = nav.replanCurrentRoute()
 
+    fun updateRouteEndpoints(
+        origin: com.roadcopilot.geo.GeoPoint? = null, originName: String? = null,
+        destination: com.roadcopilot.geo.GeoPoint? = null, destinationName: String? = null,
+    ) {
+        nav.updateRouteEndpoints(origin, originName, destination, destinationName)
+    }
+
+    fun setRouteOriginToCurrentGps() = nav.updateRouteOriginToCurrentGps()
+
     fun searchPlannerOrigin(query: String) {
         viewModelScope.launch {
             _plannerSearching.value = true
