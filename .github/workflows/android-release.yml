@@ -119,6 +119,10 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Novidades v1.3.6
+            - Marcador do veículo em 3D low-poly gerado proceduralmente (malhas de caixas/frustums/cilindros com sombreamento plano e perspetiva): modelos distintos para automóvel, furgão, camião, mota, bicicleta, bicicleta elétrica, trotinete e peão.
+            - O modelo 3D aparece centrado na posição GPS no modo Conduzir, no HUD preto espelhado e no modo Pedestre (figura 3D low-poly).
+
             ## Correções v1.3.5
             - Conduzir e HUD passam a mostrar a informação mesmo antes de iniciar a navegação: análise da rota planeada, avisos simbólicos, velocidade (GPS/OBD), trajecto e estradas.
             - Conduzir e HUD mostram velocidade com fallback GPS/posição quando a fonte OBD/GPS principal não está disponível.

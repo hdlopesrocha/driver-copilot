@@ -45,7 +45,7 @@ the `gh-pages` branch:
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
 - Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
-- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.5.apk`)
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.6.apk`)
 
 ```bash
 cd site
@@ -88,11 +88,13 @@ and can be installed directly on Android.
   route can be edited (place search or current GPS for the origin) and the route is recalculated.
 - **Conduzir (drive) mode**: full-screen heading-up 3D map (high pitch/zoom) focused on the live GPS
   position, with a top-down vehicle marker adapted to the selected vehicle (car, van, truck,
-  motorcycle, bicycle or e-scooter). Warnings are condensed into traffic-sign symbols with minimal
-  text: next curve sign with curve-strength segments, smaller next opposite-direction counter-curve
-  sign, upcoming hazard signs (surface, descent, rocks, water, narrow road, railway, pedestrian), next
-  maneuver arrow sign, speed-limit sign and current speed digits. Works during active navigation and
-  as a live GPS follow map without an active route.
+  motorcycle, bicycle or e-scooter). The centered marker is a procedurally generated low-poly 3D
+  model (box/frustum/cylinder mesh with flat shading and perspective) with distinct models for car,
+  van, truck, motorcycle, bicycle, e-bike and e-scooter. Warnings are condensed into traffic-sign
+  symbols with minimal text: next curve sign with curve-strength segments, smaller next opposite-direction
+  counter-curve sign, upcoming hazard signs (surface, descent, rocks, water, narrow road, railway,
+  pedestrian), next maneuver arrow sign, speed-limit sign and current speed digits. Works during
+  active navigation and as a live GPS follow map without an active route.
 - **Pedestre (walking) mode**: full-screen heading-up 2D map focused on the live GPS position with a
   pedestrian marker, search bar/long-press for walking routes (forced `FOOT` routing profile — OSRM
   `foot` / Valhalla `pedestrian`, 5 km/h fallback speed; the profile is preserved for recalculation),

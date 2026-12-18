@@ -52,6 +52,8 @@ import com.roadcopilot.geo.LocationFix
 import com.roadcopilot.geo.Polyline
 import com.roadcopilot.navigation.MatchStatus
 import com.roadcopilot.road.DriveWarningSelector
+import com.roadcopilot.routing.RoutingProfile
+import com.roadcopilot.vehicle.VehicleType
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -71,6 +73,8 @@ fun HudScreen(
     val context = LocalContext.current
     val navUi by vm.navUi.collectAsStateWithLifecycle()
     val speedState by vm.speedState.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val allVehicleProfiles by vm.allVehicleProfiles.collectAsStateWithLifecycle()
     val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     var liveFix by remember { mutableStateOf<LocationFix?>(null) }
@@ -105,6 +109,15 @@ fun HudScreen(
     }
 
     val route = navUi.route ?: navUi.plannedRoutes.getOrNull(navUi.selectedRouteIndex)
+    val vehicleKind = remember(settings.activeVehicleId, allVehicleProfiles, route?.profile) {
+        if (route?.profile == RoutingProfile.FOOT) {
+            "pedestrian"
+        } else {
+            val profile = allVehicleProfiles.firstOrNull { it.vehicleId == settings.activeVehicleId }
+            val type = profile?.let { p -> runCatching { VehicleType.valueOf(p.vehicleType) }.getOrNull() } ?: VehicleType.CAR
+            vehicleIconKind(type)
+        }
+    }
     val progressMeters = navUi.progress?.progressMeters ?: navUi.snapshot.progressMeters
     val lastKnown = remember(hasLocation) {
         runCatching { vm.container.locationProvider.lastKnownFix()?.point }.getOrNull()
@@ -151,6 +164,7 @@ fun HudScreen(
                 nearbyRoads = navUi.nearbyRoads,
                 destination = navUi.destination ?: route?.geometry?.lastOrNull(),
                 viewRadiusMeters = viewRadius,
+                vehicleKind = vehicleKind,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -283,6 +297,7 @@ private fun HudMapCanvas(
     nearbyRoads: List<NearbyRoad>,
     destination: GeoPoint?,
     viewRadiusMeters: Double,
+    vehicleKind: String,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier.background(Color.Black)) {
@@ -404,19 +419,13 @@ private fun HudMapCanvas(
             }
         }
 
-        // Current vehicle position chevron, always pointing up (heading-up map).
-        val tipY = centerY - 24.dp.toPx()
-        val baseY = centerY + 16.dp.toPx()
-        val halfWidth = 15.dp.toPx()
-        val vehicle = Path().apply {
-            moveTo(centerX, tipY)
-            lineTo(centerX - halfWidth, baseY)
-            lineTo(centerX, centerY + 7.dp.toPx())
-            lineTo(centerX + halfWidth, baseY)
-            close()
-        }
-        drawPath(vehicle, color = Color(0x4400E5FF), style = Stroke(width = 14.dp.toPx(), join = StrokeJoin.Round))
-        drawPath(vehicle, color = Color(0xFFE5F9FF))
-        drawPath(vehicle, color = Color(0xFF00E5FF), style = Stroke(width = 2.5.dp.toPx(), join = StrokeJoin.Round))
+        // Low-poly 3D vehicle/pedestrian marker centered on the current GPS position.
+        val markerSize = 86.dp.toPx()
+        drawOval(
+            color = Color(0x3300E5FF),
+            topLeft = Offset(centerX - markerSize * 0.34f, centerY - markerSize * 0.08f),
+            size = androidx.compose.ui.geometry.Size(markerSize * 0.68f, markerSize * 0.20f),
+        )
+        drawVehicle3D(vehicleKind, Offset(centerX, centerY), markerSize)
     }
 }

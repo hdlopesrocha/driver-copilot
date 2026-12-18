@@ -662,6 +662,15 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   HUD shows mirrored route ribbon + warnings + remaining distance + speed; full tests and release
   build pass. Version bumped to 1.3.5 (versionCode 19).
 
+### Phase 36 — Low-poly 3D vehicle markers — v1.3.6
+- Added `Vehicle3D.kt` with a self-contained procedural low-poly mesh generator (no external model
+  assets or downloads): car, van, truck, motorcycle, bicycle, e-bike, e-scooter and walking pedestrian
+  meshes built from boxes/frustums/cylinders with flat shading, painter depth sorting, perspective
+  projection matching the 3D map pitch (32° camera elevation) and ground shadow.
+- Rendered the 3D marker centered on the GPS position in Conduzir, in the mirrored HUD map (active
+  vehicle or pedestrian for FOOT routes) and in Pedestre. Verified emulator screenshots for both
+  Conduzir and HUD; release build/tests pass. Version bumped to 1.3.6 (versionCode 20).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

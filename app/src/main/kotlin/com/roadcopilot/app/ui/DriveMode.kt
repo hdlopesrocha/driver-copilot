@@ -6,7 +6,6 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +36,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -236,10 +234,9 @@ fun DriveHud(
     val hasRoute = navUi.route != null || navUi.plannedRoutes.isNotEmpty()
 
     Box(modifier.fillMaxSize()) {
-        Image(
-            bitmap = remember(vehicleKind) { createVehicleMarkerBitmap(vehicleKind).asImageBitmap() },
-            contentDescription = null,
-            modifier = Modifier.align(Alignment.Center).size(72.dp),
+        Vehicle3DMarker(
+            kind = vehicleKind,
+            modifier = Modifier.align(Alignment.Center).size(124.dp),
         )
         Column(
             modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(10.dp),

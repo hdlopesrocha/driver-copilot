@@ -1,7 +1,6 @@
 package com.roadcopilot.app.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +27,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -62,10 +60,9 @@ fun PedestrianHud(
     val gpsIssue = navUi.active && (navUi.progress?.gpsLost == true || navUi.progress?.status == MatchStatus.OFF_ROUTE)
 
     Box(modifier.fillMaxSize()) {
-        Image(
-            bitmap = remember { createVehicleMarkerBitmap("pedestrian").asImageBitmap() },
-            contentDescription = null,
-            modifier = Modifier.align(Alignment.Center).size(54.dp),
+        Vehicle3DMarker(
+            kind = "pedestrian",
+            modifier = Modifier.align(Alignment.Center).size(96.dp),
         )
         Column(
             modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(10.dp),
