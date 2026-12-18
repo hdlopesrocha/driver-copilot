@@ -30,8 +30,8 @@ configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
 ./gradlew test                 # 244 unit tests (JVM + Android local unit tests, 37 test classes)
-./gradlew :app:assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:assembleRelease # unsigned release APK
+./gradlew :app:assembleRelease # unsigned release APK (releases never publish debug builds)
+./gradlew :app:assembleDebug   # optional local development build only
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
 ```
 
@@ -44,7 +44,6 @@ the `gh-pages` branch:
 
 - Website: <https://hdlopesrocha.github.io/driver-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/driver-copilot/releases>
-- Latest debug APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-debug.apk>
 - Latest unsigned release APK (direct): <https://github.com/hdlopesrocha/driver-copilot/releases/latest/download/app-release-unsigned.apk>
 
 ```bash
@@ -55,8 +54,9 @@ npm run dev                    # local preview at http://localhost:5173/driver-c
 ```
 
 APKs are built and attached to a GitHub Release by the workflow `.github/workflows/android-release.yml`
-when a version tag is pushed (for example `v1.1.0`). The workflow publishes `app-debug.apk`,
-`app-release-unsigned.apk`, `portugal-national-pack.zip` and `SHA256SUMS.txt`. Additional European
+when a version tag is pushed (for example `v1.1.0`). The workflow builds only the release variant
+(`isDebuggable = false`) and publishes `app-release-unsigned.apk`, `portugal-national-pack.zip` and
+`SHA256SUMS.txt`; debug APKs are never published. Additional European
 country/rally packs are built on demand by `.github/workflows/europe-maps.yml` (Actions → *European
 offline maps* → *Run workflow*, choosing comma-separated Geofabrik slugs such as `spain,luxembourg`
 and `standard`, `rally` or `both`) and attached to the `maps-europe` release. The Vue download section queries the GitHub Releases

@@ -10,8 +10,7 @@ const release = ref(null)
 const errorText = ref('')
 
 const fallbackAssets = [
-  { name: 'app-debug.apk', url: `https://github.com/${REPO}/releases/latest/download/app-debug.apk`, primary: true },
-  { name: 'app-release-unsigned.apk', url: `https://github.com/${REPO}/releases/latest/download/app-release-unsigned.apk`, primary: false },
+  { name: 'app-release-unsigned.apk', url: `https://github.com/${REPO}/releases/latest/download/app-release-unsigned.apk`, primary: true },
 ]
 
 async function loadRelease() {
@@ -43,8 +42,7 @@ onMounted(loadRelease)
 
 function assetMeta(name) {
   const lower = name.toLowerCase()
-  if (lower.includes('debug')) return { ...d.assets.debug, icon: 'cpu', primary: true }
-  if (lower.includes('release')) return { ...d.assets.release, icon: 'download', primary: false }
+  if (lower.includes('release')) return { ...d.assets.release, icon: 'download', primary: true }
   if (lower.includes('sha256') || lower.includes('checksum')) return { ...d.assets.checksum, icon: 'shield', primary: false }
   return { ...d.assets.other, icon: 'file', primary: false }
 }
@@ -64,7 +62,9 @@ function formatDate(iso) {
 }
 
 const assets = computed(() => {
-  const raw = release.value && Array.isArray(release.value.assets) ? release.value.assets : []
+  const raw = release.value && Array.isArray(release.value.assets)
+    ? release.value.assets.filter(asset => !asset.name.toLowerCase().includes('debug'))
+    : []
   return raw.map(asset => {
     const meta = assetMeta(asset.name)
     return {
@@ -78,8 +78,8 @@ const assets = computed(() => {
 const apkAssets = computed(() => assets.value.filter(a => a.name.toLowerCase().endsWith('.apk')))
 const otherAssets = computed(() => assets.value.filter(a => !a.name.toLowerCase().endsWith('.apk')))
 const preferredApk = computed(() => {
-  const debug = apkAssets.value.find(a => a.name.toLowerCase().includes('debug'))
-  return debug || apkAssets.value[0] || null
+  const releaseAsset = apkAssets.value.find(a => a.name.toLowerCase().includes('release'))
+  return releaseAsset || apkAssets.value[0] || null
 })
 const latestReleaseUrl = computed(() => release.value?.html_url || RELEASES_URL)
 </script>

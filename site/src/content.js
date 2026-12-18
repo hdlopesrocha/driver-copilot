@@ -217,10 +217,6 @@ export const content = {
       directNote: L('These links resolve to the latest published release asset on GitHub. If no release exists yet, GitHub returns a not-found page.', 'Estas ligações resolvem para o ficheiro da release mais recente no GitHub. Se ainda não existir release, o GitHub devolve uma página não encontrada.'),
     },
     assets: {
-      debug: {
-        title: L('Debug APK', 'APK de debug'),
-        desc: L('Ready to sideload for testing. Includes the debug signature and debug tooling.', 'Pronto para instalar em testes. Inclui assinatura de debug e ferramentas de depuração.'),
-      },
       release: {
         title: L('Release APK (unsigned)', 'APK de release (não assinado)'),
         desc: L('Optimised release variant. It is unsigned — sign it with your own keystore before installing/distributing.', 'Variante de release otimizada. Não está assinado — assine-o com a sua própria keystore antes de instalar/distribuir.'),
@@ -234,7 +230,7 @@ export const content = {
         L('Android 8.0 (API 26) or newer.', 'Android 8.0 (API 26) ou mais recente.'),
         L('Allow installing unknown apps for the browser/file manager you use to open the APK.', 'Permita a instalação de apps desconhecidas para o navegador/gestor de ficheiros usado para abrir o APK.'),
         L('Location permission is required for navigation; Bluetooth is optional for OBD-II adapters.', 'A permissão de localização é necessária para navegação; Bluetooth é opcional para adaptadores OBD-II.'),
-        L('Release APK is unsigned and intended for builders/testers who can sign it; the debug APK is the easiest way to try the app.', 'O APK de release não está assinado e destina-se a quem o sabe assinar; o APK de debug é a forma mais simples de experimentar a app.'),
+        L('Only release builds are published — no debug APK is distributed. The release APK is unsigned; sign it with your own keystore before installing.', 'Apenas builds de release são publicadas — não é distribuído APK de debug. O APK de release não está assinado; assine-o com a sua própria keystore antes de instalar.'),
         L('Road Copilot is an informational assistant, not an ADAS or autonomous driving system. Do not operate the phone while driving.', 'O Road Copilot é um assistente informativo, não um ADAS nem sistema de condução autónoma. Não manuseie o telemóvel durante a condução.'),
       ],
     },
