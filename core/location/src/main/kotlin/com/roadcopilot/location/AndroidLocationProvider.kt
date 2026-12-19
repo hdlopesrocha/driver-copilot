@@ -30,11 +30,18 @@ class AndroidLocationProvider(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun lastKnownFix(): LocationFix? {
+    fun lastKnownFix(maxAgeMillis: Long? = null, nowMillis: Long = System.currentTimeMillis()): LocationFix? {
         if (!hasPermission()) return null
         val candidates = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
-        val locations = candidates.mapNotNull { provider -> runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() }
-        val best = locations.maxByOrNull { it.time } ?: return null
+        val locations = candidates.mapNotNull { provider ->
+            runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
+        }.filter { loc ->
+            maxAgeMillis == null || (loc.time > 0L && nowMillis - loc.time <= maxAgeMillis)
+        }
+        // Prefer the newest usable fix, breaking near-ties by accuracy.
+        val newest = locations.maxByOrNull { it.time } ?: return null
+        val nearNewest = locations.filter { newest.time - it.time <= 2_000L }
+        val best = nearNewest.minByOrNull { loc -> if (loc.hasAccuracy()) loc.accuracy.toDouble() else Double.MAX_VALUE } ?: newest
         return best.toFix()
     }
 

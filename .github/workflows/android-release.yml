@@ -119,6 +119,18 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Novidades v1.4.0
+            - Reestruturação completa da navegação e do copiloto: estado de navegação autoritativo, versionado e único (`NavigationSnapshot`) partilhado por UI, HUD, Android Auto, copiloto e gravação de viagem.
+            - GPS robusto: validação de coordenadas, timestamps antigos/duplicados/fora de ordem, precisão pobre, saltos e acelerações implícitas; estimativa de velocidade quando ausente, zero ou incorreta; supressão de jitter parado; filtro adaptativo de posição; rumo separado da direção da rota e confiança com recuperação progressiva.
+            - Map matching sensível à rota com janela de continuidade, deteção de contramão e discriminação de estradas paralelas usando vias OSM vizinhas do corredor; progresso congelado fora da rota, suporte a inversão de marcha/retorno e loops.
+            - Geometria de rota reconciliada com a polilinha descodificada (OSRM/Valhalla/offline/GPX/rotas guardadas): distâncias, offsets e manobras alinhados com a geometria real.
+            - Manobras com identidade e ciclo de vida (próxima manobra válida; nunca manobras passadas), incluindo rotundas com saída correta, saídas de autoestrada, rampas, cruzamentos consecutivos e inversões.
+            - Reencaminhamento transacional com estados `OFF_ROUTE`/`REROUTING`/`RECOVERING`, cancelamento imediato de avisos antigos, validação de rota/destino, timeout, rejeição de resultados obsoletos e recuperação controlada.
+            - Copiloto centralizado e silencioso por defeito: validação de sessão, geração, expiração, confiança e relevância antes do agendamento e imediatamente antes da fala; deduplicação, consolidação, urgência e interrupção controlada; manobras iminentes obrigatórias não são atrasadas por avisos opcionais.
+            - TTS com uma única locução ativa, cancelamento fiável, sem repetições após timeout/falha e sem mensagens obsoletas após mudança de rota/sessão/paragem; Android Auto e HUD sincronizados com o mesmo snapshot.
+            - Simulador determinístico com cenários de GPS ruidoso/ausente/errado, estradas paralelas, rotundas, autoestradas, inversões, reencaminhamento falhado/bem-sucedido, TTS timeout/interrupção, viagens longas e chegada, com verificador automático de incorreções.
+            - Offline, GPX e Android Auto usam o mesmo pipeline e estado de navegação; suíte ampliada para 318 testes únicos em 45 classes (0 falhas).
+
             ## Novidades v1.3.9
             - Novo tipo de rota **Caminhos de terra** em Rota completa e Definições (também ativado pelo Rally mode): prefere trilhos, pistas e estradas não pavimentadas em vez de circular só por estradas.
             - Sem mapa rally offline e com Internet, a app consulta o OpenStreetMap (Overpass) numa faixa alargada à volta da rota, inclui trilhos/pistas e caminhos `path` com acesso motorizado explícito, e recalcula a rota localmente com A* em modo terra; a rota por estrada fica disponível como alternativa.

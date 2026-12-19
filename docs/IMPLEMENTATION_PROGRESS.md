@@ -1,6 +1,6 @@
 # Road Copilot — Implementation Progress
 
-Last updated: 18 December 2026
+Last updated: 19 December 2026
 
 This is the living record of what was actually implemented, verified and what remains. It is
 deliberately conservative: a feature is only marked complete when real code exists and was compiled;
@@ -12,11 +12,11 @@ deliberately conservative: a feature is only marked complete when real code exis
 |---|---|
 | Repository inspection | Empty directory before start (no existing code). Clean multi-module project created. |
 | Toolchain | JDK 21 (`/home/hdlrocha/.jdks/jdk-21.0.13.1+2`), Android SDK Platform 35, build-tools 35.0.0, Gradle 8.10.2 wrapper, AGP 8.8.1, Kotlin 2.1.0. |
-| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 219 unique tests, 0 failures, 0 skipped** (31 test classes; measured from XML reports). |
+| `gradle test` (all JVM + Android local unit tests) | **BUILD SUCCESSFUL — 318 unique tests, 0 failures, 0 skipped** (45 test classes; measured from XML reports, including the navigation/copilot overhaul suites). |
 | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (70 MB). |
 | `gradle :app:assembleRelease` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/release/app-release.apk` (62 MB, signed with `release/roadcopilot-release.jks`, minification disabled). |
 | APK manifest check (`aapt dump xmltree`) | `LocalActivity`, `NavigationService` (foregroundServiceType=location), `RoadCopilotCarAppService` with `androidx.car.app.CarAppService` + category `androidx.car.app.category.NAVIGATION`, application metadata `androidx.car.app.minCarApiLevel=1`, permissions `NAVIGATION_TEMPLATES`, `ACCESS_SURFACE`, location, foreground service, Bluetooth verified. |
-| LaTeX documentation | 18 documents compile with `pdflatex` (0 errors), including `ADVANCED_INTELLIGENCE.tex`. |
+| LaTeX documentation | 21 documents compile with `pdflatex` (0 errors), including `ADVANCED_INTELLIGENCE.tex` and the three navigation/copilot audit, architecture and validation reports. |
 | Emulator run | **Performed manually on Android 15 (API 35) x86_64 emulator**: all 9 drawer sections, Inteligência tabs/actions, route search + OSRM planning, simulated navigation arrival, trip report + 3D replay, learning/calibration/memory persistence, mock OBD connect/read, saved offline route start, settings/theme toggles. 4 runtime bugs found and fixed (MapLibre init crash, main-thread HTTP, arrival finalisation self-cancel, safety-notice cold-start race). No automated instrumented/Compose test suite or real hardware run. |
 | Real OBD adapter / vehicle | **Not performed** (no hardware). |
 | Android Auto / Desktop Head Unit | **Performed manually on Android 15 (API 35) emulator with Android Auto 18.0.664264 and Desktop Head Unit 2.0**: Road Copilot listed and launched from the Android Auto launcher, NavigationTemplate inactive/compact/full surfaces, navigation started from a saved route (host ETA card, route/vehicle/curve/hazard rendering, live updates), arrival finalisation, and host-initiated stop (`onStopNavigation`, NavigationService stopped, trip persisted). 2 Android Auto defects found and fixed (minCarApiLevel metadata location; surface text clipping/overlap). Real head unit not tested. |
@@ -719,6 +719,45 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   path routing and exclusion of bicycle-only paths, and Overpass dirt corridor resampling/limits.
   Full tests and release build pass; version bumped to 1.3.9 (versionCode 23). This release also
   contains the movement-gated route-focused TTS fix (driving-copilot engine changes committed here).
+
+### Phase 40 — Navigation accuracy, route intelligence and driving copilot overhaul — v1.4.0
+- Introduced an authoritative immutable versioned `NavigationSnapshot`, explicit navigation state
+  machine (`IDLE`, `INITIALIZING`, `WAITING_FOR_GPS`, `NAVIGATING`, `GPS_DEGRADED`, `OFF_ROUTE`,
+  `REROUTING`, `RECOVERING`, `ARRIVED`, `STOPPED`), session identity and route-generation authority
+  (`SessionRouteAuthority`) with stale-result rejection across UI, Android Auto, copilot and trips.
+- Rebuilt GPS processing: `GpsPositionFilter` validates coordinates/timestamps/staleness/order/
+  accuracy/jumps and plausible acceleration; estimates speed when missing/zero/incorrect; suppresses
+  stationary jitter; adapts alpha-beta position filtering; separates heading from route direction
+  with low-speed gating and confidence recovery.
+- Rebuilt route matching/progress: windowed cumulative-distance search, accuracy/heading/continuity
+  costs, wrong-carriageway detection, optional nearby non-route OSM corridor `RoadAlternative`
+  spatial-grid discrimination, loop/repeated-geometry continuity, reverse/backward handling, off-route
+  hysteresis and capped dead reckoning.
+- Reconciled route geometry and provider metadata (`RouteGeometryReconciler`) for OSRM/Valhalla/
+  offline/GPX/saved routes; added maneuver anchors, contiguous monotonic offsets and guaranteed
+  DEPART/ARRIVE steps. Added maneuver selector/lifecycle tracker and tests for roundabouts, ramps,
+  U-turns, consecutive turns, loops, reversing and arrival.
+- Made rerouting transactional (invalidation, token validation, timeouts, geometry/endpoint checks,
+  atomic route install, recovery cancellation, stale result rejection).
+- Centralized copilot decisions and scheduling: request session/generation/expiry/confidence/
+  relevance contracts, decision log, silence by default off-route/stopped/degraded, consolidation,
+  dedupe history, urgency separate from static priority, mandatory maneuver preemption, one active
+  utterance and controlled interruption. Extracted pure `SpeechPlaybackController` and
+  `CarNavigationStateMapper`; TTS timeout/failure never auto-retries; Android Auto/HUD/UI share the
+  same snapshot.
+- Added deterministic `NavigationSimulation` with production pipeline/scheduler/TTS fake and
+  `SimulationCorrectnessChecker`; in-app `CoDriverSimulatorEngine` migrated onto the production
+  pipeline and scheduler. Added robustness tests for malformed/incomplete provider responses and
+  bounded network timeouts.
+- Added `docs/navigation_copilot_audit.tex`, `navigation_copilot_architecture.tex`,
+  `navigation_copilot_validation.tex` (+ compiled PDFs). Full test suite: 318 unique tests in 45
+  test classes, 0 failures; debug/release APKs build and release APK verifies with `apksigner`
+  (v2). Version bumped to 1.4.0 (versionCode 24).
+- Remaining limitations: device/emulator runtime validation could not be completed in this
+  environment (headless emulator attempt blocked by host disk space ~1.6 GB free), and real Android
+  TTS/audio focus, GPS multipath, Bluetooth OBD and physical Android Auto head-unit/audio-device
+  switching remain hardware/manual verification items. Full multi-road map-database matching is
+  intentionally not implemented; active-route matching is supplemented by corridor-road alternatives.
 
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),

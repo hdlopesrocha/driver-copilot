@@ -340,6 +340,8 @@ class ReplayMemoryRouteSimulatorTest {
         assertEquals("ROUTE", result.replay.elevationSource)
         assertEquals(analysis.distanceMeters, result.replay.distanceMeters, 0.05)
         assertTrue(result.replay.markers.any { it.type == "ANNOUNCEMENT" && it.details["category"] == "CURVE" })
+        // Announcements were produced through the production navigation pipeline + scheduler.
+        assertTrue(result.replay.markers.filter { it.type == "ANNOUNCEMENT" }.all { it.details["routeGeneration"] == "1" })
 
         // Electric vehicle: single gear, no shift simulation, still completes.
         val evGeometry = PathBuilder().straight(400.0).build()

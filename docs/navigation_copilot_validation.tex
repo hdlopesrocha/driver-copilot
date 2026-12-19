@@ -1,0 +1,192 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{4pt}
+
+\title{Road Copilot --- Navigation and Copilot Validation}
+\author{Road Copilot engineering}\date{19 December 2026}
+\begin{document}\maketitle
+
+\section{Test strategy}
+Testing was performed at three levels:
+\begin{enumerate}
+\item \textbf{Unit tests} for GPS validation/estimation, geometry reconciliation, map matching,
+route progress, maneuver selection/lifecycle, state machine/session authority, message validation,
+announcement scheduling/interruption and simulation correctness checks.
+\item \textbf{Integration tests} feeding realistic timestamped fix sequences through the production
+chain \code{GpsPositionFilter -> RouteTracker/MapMatcher -> NavigationPipeline -> CopilotEngine ->
+AnnouncementScheduler -> simulated TTS}, including configuration, rerouting, GPS loss, speech
+failures/timeouts/interruption and navigation stop.
+\item \textbf{Journey simulations} using deterministic routes, synthetic maneuvers/curves/hazards,
+seeded GPS noise and long-distance runs with automated violation checks and event-level logs.
+\end{enumerate}
+No simplified simulation replaces production navigation or copilot logic: \code{NavigationSimulation}
+constructs the real \code{NavigationPipeline}, calls the real \code{CopilotEngine.onVehicleState},
+\code{AnnouncementScheduler} and \code{SpeechRequestValidator}, and only substitutes the platform
+TTS engine and route provider with configurable deterministic fakes.
+
+\section{New and extended test suites}
+\begin{center}\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+Module & Test class & Tests\\
+\midrule
+routing & \code{RouteGeometryTest} & 5\\
+routing & \code{RoutingTest} (extended provider robustness) & 8\\
+core:network & \code{NetworkServicesTest} (timeouts) & 6\\
+navigation & \code{GpsPipelineTest} & 10\\
+navigation & \code{NavigationPipelineTest} (incl. parallel-road alternatives) & 11\\
+navigation & \code{NavigationTest} (existing) & 9\\
+driving-copilot & \code{AnnouncementSchedulerTest} & 8\\
+driving-copilot & \code{NavigationSimulationTest} & 16\\
+driving-copilot & \code{SpeechPlaybackControllerTest} & 7\\
+app & \code{CarNavigationStateMapperTest} & 4\\
+\bottomrule
+\end{tabular}
+\end{center}
+Existing routing, road-analysis, navigation, copilot, offline-router, offline-maps, intelligence,
+gear, profile, vehicle, telemetry, health, settings and Android Auto test suites remain green.
+The in-app \code{CoDriverSimulatorEngine} tests now verify announcements/markers produced through
+the production \code{NavigationPipeline} and \code{AnnouncementScheduler}.
+
+\section{Regression coverage matrix}
+\begin{longtable}{@{}p{0.55cm}p{5.4cm}p{8.7cm}@{}}
+\toprule
+\# & Requirement / regression & Covered by\\
+\midrule
+1 & Reported speed unavailable but vehicle moving & \code{GpsPipelineTest.missingReportedSpeed...}, \code{NavigationSimulationTest.missingReportedSpeed...}\\
+2 & Vehicle stationary with GPS jitter & \code{GpsPipelineTest.stationaryGpsJitter...}, simulation \code{stationaryVehicleWithJitterStaysSilent}\\
+3 & Out-of-order/duplicate/old/invalid fixes & \code{GpsPipelineTest.rejectsInvalid...}, \code{NavigationPipelineTest.pipelineProduces...}, simulation tick rejection checks\\
+4 & Parallel road matching & \code{NavigationTest.parallelRoad...}, \code{NavigationPipelineTest.parallelRoad...}, simulation \code{parallelRoadOffset...}\\
+5 & Wrong carriageway & \code{NavigationPipelineTest.parallelRoad...wrongCarriageway}, simulation \code{parallelRoadOffset...}\\
+6 & Route loop / repeated geometry & \code{NavigationPipelineTest.loopAndRepeatedRoadPositions...}\\
+7 & Maneuver already passed never announced & \code{AnnouncementSchedulerTest.engineUsesAuthoritative...}, simulation checker passed-maneuver/behind checks\\
+8 & Consecutive/short maneuvers & \code{NavigationPipelineTest.maneuverSelector...}, simulation \code{denseUrban...}\\
+9 & Rerouting while speech pending & \code{NavigationSimulationTest.reroutingSuccess...}\\
+10 & Rerouting while speech active & \code{NavigationSimulationTest.reroutingDuringActiveSpeech...}\\
+11 & GPS loss during maneuver & \code{NavigationTest.gpsLoss...}, \code{NavigationPipelineTest.gpsLoss...}, simulation \code{gpsOutage...}\\
+12 & GPS recovery after deviation/outage & \code{NavigationPipelineTest.offRouteRerouting...}, simulation \code{returningToRoute...}, \code{gpsOutage...}\\
+13 & TTS timeout & \code{NavigationSimulationTest.ttsTimeoutAndFailure...} (no duplicate retry)\\
+14 & TTS interruption & \code{NavigationSimulationTest.reroutingDuringActiveSpeech...}, \code{AnnouncementSchedulerTest.controlledInterruption...}\\
+15 & Navigation stop during speech & \code{NavigationSimulationTest.navigationStopDuringSpeech...}\\
+16 & Navigation restart with old jobs pending & \code{AnnouncementSchedulerTest.navigationRestart...}, \code{NavigationPipelineTest.sessionRouteAuthority...}\\
+17 & Duplicate events from separate producers & \code{AnnouncementSchedulerTest.engineInvalidates...DeduplicatesExternal}, \code{engineUsesAuthoritative...}\\
+18 & Incorrect reported speed & \code{GpsPipelineTest.incorrectHighReportedSpeed...}, \code{implausibleAcceleration...}, simulation \code{missingReportedSpeed...} zero speed\\
+19 & Incorrect heading & \code{GpsPipelineTest.headingIsIgnored...}, simulation \code{missingReportedSpeed...wrongHeading}\\
+20 & Expiry/stale/wrong route/session messages & \code{SpeechRequestValidator} tests, simulation checker injected-defect test\\
+\bottomrule
+\end{longtable}
+
+\section{Simulation scenario catalogue}
+\code{NavigationSimulationTest} implements deterministic journeys for all required scenario families:
+\begin{enumerate}\itemsep0pt
+\item Straight urban road with turn/curve/hazard/arrival (\code{straightUrbanJourney...}).
+\item Dense urban intersections, consecutive turns and sharp curves (\code{denseUrbanConsecutive...}).
+\item Parallel road and wrong carriageway (\code{parallelRoadOffset...}).
+\item Motorway speed profile (\code{motorwayHighSpeedExit...}).
+\item Motorway exit/ramp timing and speech duration (\code{motorwayHighSpeedExit...}).
+\item Multi-exit roundabout direction/exit number (\code{roundaboutExitAndUturn...}).
+\item Consecutive turns (\code{denseUrbanConsecutive...}).
+\item Sharp curves including slowdown consolidation (\code{straightUrban...}, \code{denseUrban...}).
+\item U-turn maneuver instruction (\code{roundaboutExitAndUturn...}).
+\item Reversing/backward progress (\code{NavigationPipelineTest.legitimateReverseMovement...}).
+\item GPS outage (\code{gpsOutageDegradesSilencesThenRecovers}).
+\item GPS recovery (\code{gpsOutage...}, \code{returningToRouteWhileRerouting...}).
+\item Incorrect speed readings (\code{GpsPipelineTest.incorrectHighReportedSpeed...}, simulation zero reported speed).
+\item Missing speed (\code{missingReportedSpeed...}).
+\item Incorrect heading (\code{missingReportedSpeed...wrongHeading}).
+\item Route recalculation transaction (\code{reroutingSuccess...}, \code{returningToRoute...}).
+\item Failed rerouting with guided silence and cooldown (\code{failedRerouting...}).
+\item Navigation restart/session replacement (\code{navigationRestart...}, \code{sessionRouteAuthority...}).
+\item Long-distance journey (12 km, hundreds of fixes; \code{longDistanceJourney...}).
+\item Arrival at destination (\code{straightUrban...}, \code{longDistance...}, \code{gpsOutage...}).
+\end{enumerate}
+
+\section{Automated correctness checks}
+\code{SimulationCorrectnessChecker} runs on every simulation result and asserts the absence of:
+passed-maneuver instructions, stale/wrong-generation route announcements, incorrect scheduled
+distances (25 m tolerance; production requests use authoritative offset differences), duplicate
+semantic announcements, duplicate retries (except re-evaluation after explicit interruption),
+behind-vehicle point/curve/hazard messages, expiry violations, contradictory maneuver ordering,
+delayed imminent NOW maneuvers, stale-route speech after rerouting, wrong-session speech and
+excessive speech frequency over a sliding 60 s window. A dedicated test injects a passed maneuver,
+expired delivery and wrong generation into logs and verifies the checker detects all three.
+Every simulation log entry records time, raw/filtered position, accuracy, speed, heading, matched
+segment, progress, lateral error, route/GPS confidence, selected maneuver and distance, route
+generation, decision/reason, queue insertion/cancellation and speech event/request/text.
+
+\section{Commands executed and actual results}
+\begin{verbatim}
+export JAVA_HOME=/home/hdlrocha/.jdks/jdk-21.0.13.1+2
+export PATH=$JAVA_HOME/bin:$PATH
+./gradlew test --console=plain
+./gradlew :app:assembleDebug :app:assembleRelease --console=plain
+/home/hdlrocha/android-sdk/build-tools/35.0.0/apksigner verify \
+  --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+pdflatex docs/navigation_copilot_audit.tex
+pdflatex docs/navigation_copilot_architecture.tex
+pdflatex docs/navigation_copilot_validation.tex
+\end{verbatim}
+Results observed in this environment:
+\begin{itemize}
+\item \code{gradlew test}: \textbf{BUILD SUCCESSFUL}; Gradle XML reports contain \textbf{318 unique
+tests in 45 test classes, 0 failures, 0 skipped} (debug/release duplicates counted once).
+\item \code{gradlew :app:assembleDebug :app:assembleRelease}: \textbf{BUILD SUCCESSFUL};
+\code{app/build/outputs/apk/debug/app-debug.apk} (about 72 MB) and
+\code{app/build/outputs/apk/release/app-release.apk} (about 64 MB).
+\item \code{apksigner verify}: \textbf{Verifies}; APK Signature Scheme v2 true, one signer
+(\code{CN=Road Copilot, OU=Release, O=Road Copilot, L=Lisbon, C=PT}).
+\item LaTeX reports: compiled with \code{pdflatex} (0 errors).
+\item Long deterministic journey: 12 km at 60 km/h with curves/maneuvers, hundreds of updates;
+JVM test execution time measured about 0.23 s for the simulation test with no correctness
+violations, bounded log size, bounded decision log and no message growth.
+\item Follow-up hardening tests added: playback controller (7), Auto state mapper (4), parallel-road
+corridor alternatives, provider robustness (malformed/incomplete geometry and HTTP failures), and
+network client timeout defaults; \code{CoDriverSimulatorEngine} now drives the production pipeline
+and scheduler and its replay markers carry route-generation details.
+\item Emulator attempt: \code{emulator -avd roadcopilot_test -no-window -no-audio -no-boot-anim
+-no-snapshot -wipe-data -partition-size 1024 -memory 1024 -gpu swiftshader_indirect} exited with
+\code{hasSufficientDiskSpace} failure (host free space ~1.6 GB); see audit report follow-up section.
+\item All original tests (routing, road-analysis, navigation, copilot, offline-router, offline-maps,
+intelligence, profile, gear, vehicle, network, telemetry, health, settings, Android Auto) continue
+to pass.
+\end{itemize}
+
+\section{Performance observations}
+The per-fix route window search no longer slices/re-cumulates the entire route; it uses cached
+cumulative distances and binary search over overlapping segments. Optional nearby road alternatives
+from the OSM corridor are bounded (up to 250 ways) and indexed in a spatial grid queried within an
+accuracy-scaled local box, so corridor size does not make every GPS fix scan all ways.
+Snapshot/state construction is linear in maneuvers (small, route-level) and bounded upcoming events
+(first 8 within 2.5 km). Copilot decision history is capped at 5,000 records. The 12 km simulation
+logs every tick and speech event and still completes in sub-second JVM time, with no stale queue
+growth or progress drift. These are JVM observations; no Android device CPU/memory profiler was run.
+
+\section{Known limitations and remaining work}
+\begin{itemize}
+\item Instrumented Android UI tests, real Android TTS engine timing/audio focus, physical GPS
+hardware, Bluetooth OBD hardware and a physical Android Auto head unit were not available. A
+headless Android 15 emulator boot with the existing \code{roadcopilot_test} AVD was attempted (also
+with reduced partition/memory flags); the emulator exited during its disk-space compatibility check
+because the host had only about 1.6 GB free (99\% used). The APK builds and signs successfully;
+Android Auto projection/bridge, playback controller and mapper unit tests pass, but device/head-unit
+runtime behaviour remains a manual verification step.
+\item Live OSRM/Valhalla/Overpass/elevation network services were not exercised; provider parsing,
+malformed/incomplete response rejection, HTTP failure propagation, fallbacks, timeout configuration
+and geometry reconciliation were tested with fixtures/fake clients.
+\item The map matcher still does not switch to a candidate road graph: it tracks the active route
+and now uses optional bounded non-route OSM corridor ways with spatial-index search for parallel-road
+discrimination (accuracy-scaled margin, heading alignment, temporal confirmation, frozen progress
+and \code{competingRoadId} diagnostics). Full multi-candidate map-database matching is intentionally
+not implemented because the navigation contract is to follow the active route and detect deviations.
+\item Android Auto audio-device switching was not device-tested; the single shared speaker/scheduler
+and synchronized bridge mapper prevent duplicate phone/car speech in code, but hardware verification
+is outstanding.
+\item Additional real-world validation (urban canyon GPS noise, long trips on device, TTS engine
+matrix, roundabout/motorway exit geometry from live providers) is recommended before public release.
+\end{itemize}
+
+\end{document}

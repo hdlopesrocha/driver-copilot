@@ -98,6 +98,16 @@ object CopilotMessages {
 
     fun maneuverAdvanceLead(speedMps: Double): Double = (speedMps.coerceIn(0.0, 70.0) * 10.0).coerceIn(160.0, 700.0)
 
+    /** Rough speech duration estimate used to schedule instructions before their target and to
+     * compare candidate urgency. Deterministic and independent of the platform TTS engine. */
+    fun estimateSpeechDurationMillis(text: String, speechRate: Float = 1.0f): Long {
+        val chars = text.length.coerceAtLeast(1)
+        val words = text.split(Regex("\\s+")).count { it.isNotBlank() }
+        val rate = speechRate.coerceIn(0.5f, 2.0f)
+        val millis = (450.0 + chars * 58.0 + words * 90.0) / rate
+        return millis.coerceIn(800.0, 20_000.0).toLong()
+    }
+
     // ------------------------------------------------------------------ curve phrases
 
     fun categoryWord(category: CurveCategory, pt: Boolean): String = if (pt) when (category) {

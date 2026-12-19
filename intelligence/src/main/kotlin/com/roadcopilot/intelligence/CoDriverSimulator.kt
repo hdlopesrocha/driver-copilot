@@ -2,11 +2,20 @@ package com.roadcopilot.intelligence
 
 import com.roadcopilot.copilot.AnnouncementCategory
 import com.roadcopilot.copilot.AnnouncementPriority
+import com.roadcopilot.copilot.AnnouncementScheduler
 import com.roadcopilot.copilot.AnnouncementStage
+import com.roadcopilot.copilot.COPILOT_MOVING_SPEED_MPS
 import com.roadcopilot.copilot.CopilotEngine
 import com.roadcopilot.copilot.CopilotVehicleState
+import com.roadcopilot.copilot.SpeechValidationContext
+import com.roadcopilot.copilot.isRouteGuidanceSpeech
+import com.roadcopilot.copilot.toNavigationEvents
+import com.roadcopilot.copilot.toRouteSteps
 import com.roadcopilot.curve.CurveCategory
 import com.roadcopilot.gear.ConservativeSpeedAdvisory
+import com.roadcopilot.geo.LocationFix
+import com.roadcopilot.navigation.NavigationPipeline
+import com.roadcopilot.navigation.NavigationState
 import com.roadcopilot.profile.DrivingProfile
 import com.roadcopilot.profile.DrivingProfileEngine
 import com.roadcopilot.profile.ProfileType
@@ -139,8 +148,16 @@ class CoDriverSimulatorEngine {
         val cruise = config.cruiseSpeedKmh.coerceIn(10.0, 160.0)
         val dt = config.dtSeconds.coerceIn(0.1, 2.0)
         val profileEngine = DrivingProfileEngine(profile)
+        val sessionId = "co-driver-sim:$tripId"
+        val routeGeneration = 1L
         val copilot = CopilotEngine(profileEngine.resolveCopilotPolicy())
-        copilot.onRoute(analysis, 1L)
+        copilot.onRoute(analysis, routeGeneration, sessionId)
+        val scheduler = AnnouncementScheduler()
+        val navigationPipeline = NavigationPipeline(
+            sessionId = sessionId, routeGeneration = routeGeneration, routeId = analysis.routeId,
+            geometry = analysis.geometry, steps = analysis.toRouteSteps(), events = analysis.toNavigationEvents(),
+            initialProgressMeters = start, initialState = NavigationState.INITIALIZING,
+        )
         val braking = 2.6
         val accelMax = defaultAcceleration(profile)
         val curveFactor = curveFactor(profile) * config.curveSpeedFactor.coerceIn(0.7, 1.15)
@@ -336,34 +353,81 @@ class CoDriverSimulatorEngine {
                         "Simulated speed ${actualSpeedKmh.roundToInt()} km/h above mapped limit ${limit.roundToInt()} km/h", actualSpeedKmh - limit),
                 )
             }
-            // Feed the real copilot engine and drain scheduled announcements.
-            val requests = copilot.onVehicleState(
-                CopilotVehicleState(timestampMillis = tsNow, progressMeters = newProgress, speedMps = actualSpeedKmh / 3.6, speedSourceLabel = "SIMULATION"),
+            // Feed the real production navigation pipeline with a simulated GPS fix, then feed the
+            // real copilot with the authoritative snapshot and drain through the central scheduler.
+            val fix = LocationFix(
+                latitude = point.latitude, longitude = point.longitude, altitudeMeters = null,
+                speedMps = actualSpeedKmh / 3.6, bearingDegrees = heading, accuracyMeters = 4.0,
+                timestampMillis = tsNow, provider = "simulation",
             )
+            val navigationSnapshot = navigationPipeline.onFix(fix)
+            val speedMps = actualSpeedKmh / 3.6
+            val routeValid = navigationSnapshot.state in setOf(
+                NavigationState.NAVIGATING, NavigationState.RECOVERING, NavigationState.GPS_DEGRADED,
+            ) && !navigationSnapshot.deadReckoned && !navigationSnapshot.arrived
+            val requests = copilot.onVehicleState(
+                CopilotVehicleState(
+                    timestampMillis = tsNow, progressMeters = navigationSnapshot.distanceAlongRouteMeters,
+                    speedMps = speedMps, speedSourceLabel = "SIMULATION",
+                    gpsAccuracyMeters = navigationSnapshot.gpsAccuracyMeters,
+                    isMoving = speedMps >= COPILOT_MOVING_SPEED_MPS,
+                    sessionId = navigationSnapshot.sessionId,
+                    routeGeneration = navigationSnapshot.routeGeneration,
+                    navigationState = navigationSnapshot.state,
+                    gpsConfidence = navigationSnapshot.gpsConfidence,
+                    routeMatchConfidence = navigationSnapshot.routeMatchConfidence,
+                    snapshotVersion = navigationSnapshot.version,
+                    nextManeuverStepIndex = navigationSnapshot.nextManeuver?.stepIndex,
+                    nextManeuverDistanceMeters = navigationSnapshot.distanceToNextManeuverMeters,
+                    nextManeuverLifecycle = navigationSnapshot.nextManeuver?.lifecycle,
+                    routeValid = routeValid,
+                ),
+            )
+            val validationContext = SpeechValidationContext(
+                nowMillis = tsNow, progressMeters = navigationSnapshot.distanceAlongRouteMeters,
+                speedMps = speedMps, sessionId = navigationSnapshot.sessionId,
+                routeGeneration = navigationSnapshot.routeGeneration,
+                navigationState = navigationSnapshot.state,
+                routeMatchConfidence = navigationSnapshot.routeMatchConfidence,
+                gpsConfidence = navigationSnapshot.gpsConfidence,
+            )
+            val scheduledThisTick = LinkedHashSet<Long>()
+            requests.forEach { req -> scheduledThisTick.add(req.id) }
             while (true) {
-                val req = copilot.queue.next() ?: break
+                val selection = scheduler.selectNext(copilot.queue, validationContext)
+                val req = selection.request ?: break
+                if (!req.isRouteGuidanceSpeech()) continue
+                scheduledThisTick.remove(req.id)
                 req.curveId?.let { announcedCurveIds.add(it) }
                 announcements.add(
                     SimulationAnnouncement(
-                        timestampMillis = tsNow, progressMeters = newProgress, category = req.category, priority = req.priority,
-                        stage = req.stage, targetType = req.targetType.name, targetId = req.targetId, text = req.text,
+                        timestampMillis = tsNow, progressMeters = navigationSnapshot.distanceAlongRouteMeters,
+                        category = req.category, priority = req.priority, stage = req.stage,
+                        targetType = req.targetType.name, targetId = req.targetId, text = req.text,
                         mustBeSpoken = req.mustBeSpoken, curveId = req.curveId, hazardId = req.hazardId,
                     ),
                 )
                 recorder.addMarker(
                     tsNow, "ANNOUNCEMENT", req.text, req.text, severityFor(req.priority), point.latitude, point.longitude,
-                    details = mapOf("category" to req.category.name, "stage" to req.stage.name, "targetId" to (req.targetId ?: "")),
-                )
-            }
-            // Also capture requests returned directly in case queue was not used for any path.
-            for (req in requests) if (announcements.none { it.timestampMillis == tsNow && it.targetId == req.targetId && it.stage == req.stage && it.category == req.category }) {
-                announcements.add(
-                    SimulationAnnouncement(
-                        timestampMillis = tsNow, progressMeters = newProgress, category = req.category, priority = req.priority,
-                        stage = req.stage, targetType = req.targetType.name, targetId = req.targetId, text = req.text,
-                        mustBeSpoken = req.mustBeSpoken, curveId = req.curveId, hazardId = req.hazardId,
+                    details = mapOf(
+                        "category" to req.category.name, "stage" to req.stage.name,
+                        "targetId" to (req.targetId ?: ""), "routeGeneration" to req.routeGeneration.toString(),
                     ),
                 )
+            }
+            // Defensive fallback for any request returned directly that was not queued (e.g. deduped).
+            for (req in requests) {
+                if (req.id !in scheduledThisTick) continue
+                if (announcements.none { it.timestampMillis == tsNow && it.targetId == req.targetId && it.stage == req.stage && it.category == req.category }) {
+                    announcements.add(
+                        SimulationAnnouncement(
+                            timestampMillis = tsNow, progressMeters = navigationSnapshot.distanceAlongRouteMeters,
+                            category = req.category, priority = req.priority, stage = req.stage,
+                            targetType = req.targetType.name, targetId = req.targetId, text = req.text,
+                            mustBeSpoken = req.mustBeSpoken, curveId = req.curveId, hazardId = req.hazardId,
+                        ),
+                    )
+                }
             }
             progress = newProgress
             speed = actualSpeedKmh

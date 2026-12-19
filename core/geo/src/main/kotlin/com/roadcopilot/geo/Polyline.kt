@@ -129,16 +129,69 @@ object Polyline {
         return best
     }
 
-    /** Closest point restricted to the along-track window [minAlong, maxAlong]. */
-    fun nearestPointInWindow(points: List<GeoPoint>, point: GeoPoint, minAlong: Double, maxAlong: Double): PolylineProjection? {
-        val cum = cumulativeDistances(points)
-        val total = cum.last()
+    /**
+     * Closest point restricted to the along-track window [minAlong, maxAlong]. Uses the supplied
+     * precomputed cumulative distances and only visits segments overlapping the window, avoiding
+     * O(n) slicing/cumulative recomputation for every GPS fix on long routes.
+     */
+    fun nearestPointInWindow(
+        points: List<GeoPoint>,
+        point: GeoPoint,
+        minAlong: Double,
+        maxAlong: Double,
+        cumulative: DoubleArray = cumulativeDistances(points),
+    ): PolylineProjection? {
+        if (points.isEmpty()) return null
+        val total = if (cumulative.isNotEmpty()) cumulative.last() else 0.0
         val lo = minAlong.coerceIn(0.0, total)
         val hi = maxAlong.coerceIn(lo, total)
-        val sub = slice(points, lo, hi)
-        val subCum = cumulativeDistances(sub)
-        val local = nearestPoint(sub, point, subCum) ?: return null
-        return PolylineProjection(local.snappedPoint, local.lateralDistanceMeters, (lo + local.alongMeters).coerceIn(0.0, total), local.segmentIndex)
+        if (points.size == 1) {
+            return PolylineProjection(points[0], GeoMath.haversineMeters(point, points[0]), 0.0, 0)
+        }
+        if (hi - lo <= 1e-9) {
+            val snapped = pointAt(points, lo, cumulative)
+            val seg = segmentIndexFor(points, cumulative, lo)
+            return PolylineProjection(snapped, GeoMath.haversineMeters(point, snapped), lo, seg)
+        }
+        // Binary-search the first segment whose end lies inside/after the window start.
+        var low = 0
+        var high = points.size - 2
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (cumulative[mid + 1] < lo) low = mid + 1 else high = mid
+        }
+        var best: PolylineProjection? = null
+        for (i in low until points.size - 1) {
+            if (cumulative[i] > hi) break
+            val segStart = cumulative[i]
+            val segEnd = cumulative[i + 1]
+            val segLen = segEnd - segStart
+            if (segLen <= 1e-9) continue
+            val proj = GeoMath.projectOnSegment(point, points[i], points[i + 1])
+            var along = segStart + proj.fraction * segLen
+            if (along < lo || along > hi) {
+                along = along.coerceIn(lo, hi)
+                val f = ((along - segStart) / segLen).coerceIn(0.0, 1.0)
+                val snappedAt = GeoMath.interpolate(points[i], points[i + 1], f)
+                val lateralAt = GeoMath.haversineMeters(point, snappedAt)
+                if (best == null || lateralAt < best!!.lateralDistanceMeters) {
+                    best = PolylineProjection(snappedAt, lateralAt, along, i)
+                }
+            } else if (best == null || proj.lateralDistanceMeters < best!!.lateralDistanceMeters) {
+                best = PolylineProjection(proj.snappedPoint, proj.lateralDistanceMeters, along, i)
+            }
+        }
+        return best
+    }
+
+    private fun segmentIndexFor(points: List<GeoPoint>, cumulative: DoubleArray, along: Double): Int {
+        var low = 0
+        var high = points.size - 2
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (cumulative[mid + 1] <= along) low = mid + 1 else high = mid
+        }
+        return low
     }
 
     /** Ramer-Douglas-Peucker simplification in a local metric plane; keeps endpoints. */

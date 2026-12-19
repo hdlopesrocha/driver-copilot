@@ -16,6 +16,7 @@ kotlin {
 dependencies {
     api(project(":road-analysis"))
     api(project(":driving-profile"))
+    api(project(":navigation"))
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

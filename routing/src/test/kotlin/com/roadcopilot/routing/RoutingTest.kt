@@ -173,6 +173,39 @@ class RoutingTest {
     }
 
     @Test
+    fun incompleteGeometryAndMalformedProviderResponsesFailExplicitly() {
+        val provider = OsrmRoutingProvider(RoutingFakeClient { _, _, _ -> HttpResult(200, "") }, NetworkEndpoints(), RateLimiter(0))
+        // OSRM route without geometry or with a single point is rejected instead of producing an unusable route.
+        assertTrue(runCatching {
+            provider.parseResponse("""{"code":"Ok","routes":[{"distance":100,"duration":10,"geometry":{"coordinates":[]},"legs":[]}]}""", request, false, false)
+        }.isFailure)
+        assertTrue(runCatching {
+            provider.parseResponse("""{"code":"Ok","routes":[{"distance":100,"duration":10,"geometry":{"coordinates":[[-9.14,38.72]]},"legs":[]}]}""", request, false, false)
+        }.isFailure)
+        assertTrue(runCatching {
+            provider.parseResponse("""{"code":"Ok","routes":[]}""", request, false, false)
+        }.isFailure)
+        assertTrue(runCatching { provider.parseResponse("not json", request, false, false) }.isFailure)
+
+        val valhalla = ValhallaRoutingProvider(RoutingFakeClient { _, _, _ -> HttpResult(200, "") }, NetworkEndpoints(), RateLimiter(0))
+        // Valhalla route with no usable geometry is rejected explicitly.
+        assertTrue(runCatching {
+            valhalla.parseResponse(
+                """{"trip":{"status":0,"summary":{"length":0.1,"time":10},"legs":[{"shape":"","maneuvers":[]}]}}""",
+                request,
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            valhalla.parseResponse("""{"trip":{"status":0,"summary":{"length":0.1,"time":10},"legs":[]}}""", request)
+        }.isFailure)
+        assertTrue(runCatching { valhalla.parseResponse("not json", request) }.isFailure)
+        val httpFailure = OsrmRoutingProvider(RoutingFakeClient { _, _, _ -> HttpResult(503, "busy") }, NetworkEndpoints(), RateLimiter(0))
+        runTest { assertTrue(httpFailure.route(request).isFailure) }
+        val valhallaFailure = ValhallaRoutingProvider(RoutingFakeClient { _, _, _ -> HttpResult(500, "busy") }, NetworkEndpoints(), RateLimiter(0))
+        runTest { assertTrue(valhallaFailure.route(request).isFailure) }
+    }
+
+    @Test
     fun maneuverInstructionGeneration() {
         assertEquals("Vire à direita na Estrada Nacional", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.RIGHT, "Estrada Nacional", language = "pt-PT"))
         assertEquals("Turn right onto Estrada Nacional", ManeuverTextGenerator.generate(ManeuverType.TURN, ManeuverModifier.RIGHT, "Estrada Nacional", language = "en"))

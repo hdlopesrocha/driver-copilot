@@ -31,6 +31,8 @@ data class RouteStep(
     val endOffsetMeters: Double,
     val geometry: List<GeoPoint> = emptyList(),
     val exitNumber: Int? = null,
+    /** Optional provider/maneuver anchor point used to reconcile offsets with the route geometry. */
+    val maneuverPoint: GeoPoint? = null,
 )
 
 data class Route(

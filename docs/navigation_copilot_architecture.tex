@@ -1,0 +1,239 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{4pt}
+
+\title{Road Copilot --- Navigation and Copilot Architecture}
+\author{Road Copilot engineering}\date{19 December 2026}
+\begin{document}\maketitle
+
+\section{Authoritative data flow}
+All route guidance now follows one production pipeline. The only place that constructs authoritative
+navigation state is \code{NavigationPipeline}; all consumers receive the same immutable snapshot.
+\begin{verbatim}
+LocationFix (GPS or simulation)
+  -> GpsPositionFilter: validation -> speed -> position -> heading -> gpsConfidence
+  -> RouteTracker -> MapMatcher (route-aware window/cost/off-route hysteresis)
+  -> RouteProgress (matching + progress + off-route streak)
+  -> ManeuverLifecycleTracker + ManeuverSelector (next valid maneuver)
+  -> NavigationStateMachine (explicit transition)
+  -> NavigationSnapshot(version, sessionId, routeGeneration, ...)
+       +--> UI (progress/snapshot/HUD/Drive/Pedestrian)
+       +--> Android Auto (CarNavigationBridge.update)
+       +--> CopilotEngine.onVehicleState(authoritative fields)
+               -> observations/dedup/merge/relevance/urgency
+               -> SpeechRequest(session, generation, expiry, confidence, offsets)
+               -> AnnouncementQueue
+               -> AnnouncementScheduler (validation/pruning/selection/interruption)
+               -> AppContainer speaker loop (one active utterance)
+               -> AndroidTtsSpeaker -> AudioFocusManager
+       +--> TripRecorder / ReplayRecorder / intelligence (diagnostic consumers)
+\end{verbatim}
+There is no second navigation progress calculation in the copilot, Android Auto, HUD or speech
+validator. \code{RouteTracker} remains the matching/progress component inside the pipeline,
+\code{NavigationSnapshot} is the contract between navigation and all downstream systems.
+\code{NavigationSimulation} replays fixes through the real pipeline for validation, and the in-app
+\code{CoDriverSimulatorEngine} now feeds the same \code{NavigationPipeline} and
+\code{AnnouncementScheduler} instead of maintaining a separate copilot input path.
+
+\section{Authoritative navigation snapshot}
+\code{navigation/NavigationState.kt} defines the immutable \code{NavigationSnapshot} with a monotonic
+\code{version}. It exposes: \code{sessionId}, \code{routeGeneration}, \code{routeId}, navigation
+\code{state}, GPS timestamp, raw position, filtered position, GPS accuracy, estimated speed and speed
+confidence, raw/filtered heading, matched position and segment index, distance along route, remaining
+distance, lateral distance, route match confidence, GPS confidence, current road, next valid maneuver
+with stable ID/lifecycle/distance, route direction and upcoming road events (id, category, offsets,
+distance ahead, severity, confidence). A rejected fix produces a snapshot with
+\code{gpsRejectionReason} but leaves the last accepted position/progress unchanged. Snapshot
+suppression rules hide precision guidance while off-route, rerouting, stopped or when GPS/route
+confidence is too low; speed limits remain available to the UI.
+
+\section{Navigation state machine}
+\code{NavigationStateMachine} transitions are validated by an explicit table, require matching
+session and route generation, and reject events with timestamps older than the last transition.
+States: IDLE, INITIALIZING, WAITING\_FOR\_GPS, NAVIGATING, GPS\_DEGRADED, OFF\_ROUTE, REROUTING,
+RECOVERING, ARRIVED, STOPPED. Main transitions:
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+From & Allowed to\\
+\midrule
+IDLE & INITIALIZING\\
+INITIALIZING & WAITING\_FOR\_GPS, NAVIGATING, GPS\_DEGRADED, RECOVERING\\
+WAITING\_FOR\_GPS & NAVIGATING, GPS\_DEGRADED\\
+NAVIGATING & GPS\_DEGRADED, OFF\_ROUTE, ARRIVED\\
+GPS\_DEGRADED & NAVIGATING, OFF\_ROUTE, ARRIVED\\
+OFF\_ROUTE & REROUTING, NAVIGATING, GPS\_DEGRADED\\
+REROUTING & RECOVERING, OFF\_ROUTE, NAVIGATING, GPS\_DEGRADED, ARRIVED\\
+RECOVERING & NAVIGATING, GPS\_DEGRADED, OFF\_ROUTE, ARRIVED\\
+ARRIVED & STOPPED\\
+any non-stopped & STOPPED\\
+\bottomrule
+\end{tabular}
+\end{center}
+While state is REROUTING, periodic fixes cannot revert the transaction state; only installation of a
+new route, explicit recovery to the old route, failure, or termination changes it.
+
+\section{Session and route generations}
+\code{SessionRouteAuthority} owns session identity, route generation and rerouting request identity.
+\code{beginSession} creates a new session and increments the generation; \code{beginReroute} returns a
+\code{ResultToken(sessionId, routeGeneration, routeId, rerouteRequestId)}; \code{isCurrent(token)}
+is checked under the session mutex immediately before applying a routing result. Any newer session,
+installed route, duplicate reroute request or ended session invalidates old tokens. A result from an
+old route can never mutate the current navigation state. \code{CopilotEngine} stores the active
+session/generation, rejects older generations of the same session, cancels queued items from the old
+route/session, and marks maneuver lifecycles superseded. \code{SpeechRequest} carries session,
+generation, creation/expiry and required confidence.
+
+\section{GPS validation, filtering and estimation}
+\code{GpsPositionFilter} (\code{navigation/GpsPipeline.kt}) works on every raw fix before matching:
+\begin{itemize}
+\item Rejects invalid/non-finite coordinates, invalid timestamps, stale fixes (against an explicit
+reference clock when supplied), out-of-order/duplicate timestamps, accuracy above 150 m, and
+position jumps exceeding a plausible maximum-speed envelope adjusted by accuracy.
+\item Sanitizes reported speed and bearing; invalid speed is treated as unavailable rather than
+trusted.
+\item Estimates speed by combining reported speed with displacement from consecutive valid fixes.
+Missing or zero reported speed uses observed displacement; sustained motion along a consistent
+direction overrides stationary classification. A plausible-acceleration envelope (15 m/s$^2$)
+clamps implausible speed spikes and lowers speed confidence. Speed confidence is explicit.
+\item Suppresses stationary jitter with an accuracy-scaled anchor/envelope; the filtered position is
+held at the anchor while stationary instead of drifting with noise.
+\item Applies an adaptive constant-velocity alpha-beta filter in a local tangent plane. Poor accuracy
+reduces the gain (more smoothing); higher speed/good accuracy increases responsiveness and the
+velocity prediction avoids steady-state lag.
+\item Estimates heading separately from route direction: GPS course over ground is ignored below
+low speed, derived from consistent displacement when appropriate, selected by agreement between
+reported and derived headings, and smoothed with a circular filter that reacts faster to genuine
+turns. Raw and filtered heading with confidence are both exposed.
+\item Computes GPS confidence from accuracy, gap/freshness, speed consistency and a progressive
+recovery factor that drops on rejection or long gaps and ramps back on consecutive valid fixes.
+\end{itemize}
+
+\section{Route-aware map matching and progress}
+\code{MapMatcher} matches on the active route geometry and can additionally use bounded nearby
+non-route OSM corridor ways (\code{RoadAlternative}) supplied by the coordinator; ways that matched
+the active route are excluded. Alternative geometries are indexed in a spatial grid (cell 0.002
+degrees) and queried locally per fix. Candidate search on the active route uses the precomputed
+cumulative distance array and a binary-searched window (no full-route slicing per fix). The window
+is bounded by expected movement from the estimated speed and accuracy; exponents combine lateral
+distance relative to accuracy, heading agreement (including a strong opposite-direction penalty),
+and temporal continuity. Large physical jumps are rejected before updating state. Off-route
+evidence uses lateral distance relative to accuracy, observed motion (reported or position-derived),
+direction mismatch for wrong-carriageway roads, and parallel-road competition: when an alternative
+road is significantly closer (accuracy-scaled margin) and heading-aligned, route confidence is
+degraded, progress is frozen and three consecutive moving observations confirm OFF\_ROUTE. Progress
+is frozen while off-route. Backward movement inside a noise deadband is clamped; larger backward
+motion requires a clear reverse heading or sustained evidence, allowing legitimate
+reversing/recovery without GPS-noise regression. Loops and repeated geometry are handled by the
+continuity window and monotonic segment progression. Dead reckoning during GPS loss is capped at
+10 s and decays confidence. Confidence components are route matching confidence, GPS confidence,
+speed/heading confidence and maneuver confidence (via lifecycle); the snapshot exposes
+\code{competingRoadId} for diagnostics.
+
+\section{Route geometry reconciliation}
+Routing providers parse geometry and steps with bounds checks; OSRM maneuver locations and Valhalla
+begin shape points are retained as maneuver anchors. \code{RouteGeometryReconciler} is applied to
+every route before analysis/navigation (online, offline, GPX, saved snapshots, reroutes and GPX
+joins): it drops degenerate duplicate points, computes the authority geometry length, scales provider
+offsets to geometry length when needed, projects maneuver anchors monotonically within a local
+window (avoiding false snaps on loops), clamps/enforces contiguous step offsets and step distances,
+and guarantees DEPART and ARRIVE steps and sequential indices. The route's \code{distanceMeters} is
+the geometry length after reconciliation; analysis curves/hazards/maneuvers therefore share one
+coordinate system with tracking.
+
+\section{Maneuver lifecycle and complex maneuvers}
+\code{ManeuverSelector} labels the next valid maneuver with a route-generation-bound stable ID and
+lifecycle (UPCOMING, APPROACHING, IMMINENT, EXECUTING), excluding passed maneuvers and DEPART.
+\code{ManeuverLifecycleTracker} tracks every maneuver: passed targeted maneuvers become COMPLETED
+if they were observed as upcoming, otherwise PASSED (e.g.\ after a skipped section); pending
+maneuvers can be marked SUPERSEDED on route replacement or CANCELLED on navigation cancellation.
+Roundabout exit numbers, U-turns, turns, ramps, forks, merges and localized instructions come from
+provider semantic fields and \code{ManeuverTextGenerator}; tests cover multi-exit roundabouts,
+consecutive turns, U-turns, arrival and short segments.
+
+\section{Rerouting transaction}
+On confirmed deviation (state OFF\_ROUTE and off-route threshold reached), the coordinator:
+(1) acquires a reroute token; (2) transitions the pipeline to REROUTING; (3) invalidates route-bound
+queued speech and interrupts active route guidance; (4) runs route calculation with a 25 s timeout
+and analysis with a 35 s timeout, preferring the captured active corridor override; (5) reconciles
+and validates the returned geometry (at least two distinct points, positive usable length, valid
+duration, start within 800 m of the origin, end within 800 m of the destination); (6) rechecks the
+token under the session mutex before atomically installing a new generation, pipeline, analysis,
+events, logs and trip/replay state; (7) initializes progress by projecting the current filtered
+position onto the new geometry and enters RECOVERING, returning to NAVIGATING after stable fixes.
+Failures/timeouts/empty/invalid routes transition REROUTING to OFF\_ROUTE, keep old guidance
+invalidated, display an explicit notice and retry after a cooldown without concurrent jobs. If the
+vehicle returns to the old route before a delayed result is applied, the transaction is cancelled and
+the route recovers.
+
+\section{Central copilot decision engine and scheduler}
+\code{CopilotEngine} consumes the authoritative navigation fields in \code{CopilotVehicleState}:
+progress, speed, movement, session/generation, navigation state, GPS/route confidence, snapshot
+version and validated next maneuver. It defaults to silence: stationary, off-route, rerouting,
+low-confidence or stale-context ticks produce no new speech and invalidate obsolete queued
+guidance. It computes curve stages, hazard observations/batching, maneuver advance/now messages,
+speech-duration-aware timing (including adaptive high-speed NOW lead), consolidation of compatible
+hazards and slowdown advice inside curve messages, deduplication by delivered identities and external
+history, expiration, and a decision log with reason for every tick. Route guidance is scheduled in
+safety order (maneuvers, then hazards/elevation, then curves) at most one new request per tick and
+none while speech is active.
+
+\code{AnnouncementScheduler} is the only playback authority: it validates/prunes the queue against
+the latest snapshot, computes urgency separately from static category importance, selects critical
+safety first, then imminent mandatory navigation maneuvers ahead of optional/higher-category items,
+then priority-ordered messages. It decides controlled interruption: critical safety may preempt
+non-critical speech; an imminent mandatory maneuver may preempt optional curve/hazard/info speech;
+optional messages never interrupt active mandatory navigation or critical alerts. Interrupted
+announcements are re-evaluated via \code{reconsiderInterrupted} (session, generation, expiry,
+confidence, state, target still ahead) rather than blindly retried.
+
+\section{TTS lifecycle and Android Auto}
+\code{AndroidTtsSpeaker} initializes once under an initialization mutex, verifies language
+availability, selects an installed voice (preferred, otherwise offline/exact-locale/highest quality),
+applies speech rate and navigation audio attributes, requests transient navigation focus and tracks
+one active utterance ID under a state lock. Timeouts stop the engine and return Failed without a
+retry; cancellation stops the engine and clears the pending deferred; \code{stop()} completes the
+actual pending IDs as Interrupted and abandons focus; shutdown releases the engine. The playback
+policy is extracted into pure \code{SpeechPlaybackController} (\code{driving-copilot}) using a
+\code{SpeechOutput} boundary: it validates again immediately before playback, owns the single active
+utterance, runs the stop/route/navigation/preemption watcher, maps results to statuses, re-evaluates
+interrupted utterances and never automatically retries timeouts/failures. The Android speaker loop
+selects via the scheduler, delegates playback to this controller and adapts
+\code{AndroidTtsSpeaker}. UI, HUD modes and Android Auto all read the same synchronized authoritative
+snapshot and suppress obsolete guidance while off-route/rerouting/GPS degraded; Android Auto
+publishing is produced synchronously by pure \code{CarNavigationStateMapper} from the same snapshot
+and \code{CopilotSnapshot}, including aligned curve/hazard fractions, arrivals and hazard alert
+deduplication.
+
+\section{Offline, GPX and concurrency}
+Online, offline-router and GPX routes all pass through the same route reconciliation, analysis,
+\code{NavigationPipeline}, \code{CopilotEngine}, scheduler and TTS loop. Saved-route snapshots are
+reconciled with their analysis request before offline re-analysis so offline corridor/elevation data
+is preserved. Navigation state transitions and fix processing are serialized with a session mutex;
+rerouting results are guarded by session/route/request tokens; location, GPS-loss, simulation,
+rerouting, weather and finishing jobs are cancelled at session termination (with cancellation
+rethrown instead of reported as an error); stale callbacks are rejected by timestamp, session or
+generation. The speaker loop is a single coroutine and TTS enforces one active utterance.
+
+\section{Deterministic simulation and replay}
+\code{NavigationSimulation} (\code{driving-copilot/NavigationSimulation.kt}) generates deterministic
+fixes with configurable noise, accuracy, outages, missing/wrong speed, heading errors, position
+jumps and explicit deviated/return fix streams, then feeds them through the real
+\code{NavigationPipeline} -> \code{CopilotEngine} -> \code{AnnouncementScheduler} with a simulated
+TTS endpoint (configurable duration, failures, timeouts, interruption, stop and rerouting provider
+with delay/failure). It logs per-tick snapshot fields, decision action/reason, queue insertion and
+cancellation, selected maneuver/distance, route generation, speech start/completion/failure/
+interruption with request identity. \code{SimulationCorrectnessChecker} detects passed-maneuver
+announcements, wrong-generation/stale route messages, incorrect distances, duplicate announcements/
+retries, behind-vehicle messages, expired delivery, contradictory maneuver ordering, delayed NOW
+maneuvers, excessive frequency and cross-session/stale speech. The in-app
+\code{CoDriverSimulatorEngine} now also converts its virtual vehicle samples to timestamped fixes
+and drives the same production pipeline and scheduler while retaining its 3D replay/sample output.
+\code{SpeechPlaybackControllerTest} separately exercises the production playback policy with a
+fake \code{SpeechOutput}; \code{CarNavigationStateMapperTest} verifies Auto publication mapping.
+
+\end{document}

@@ -1,0 +1,175 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,hyperref,enumitem,array}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.1em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{4pt}
+
+\title{Road Copilot --- Navigation and Copilot Audit}
+\author{Road Copilot engineering}\date{19 December 2026}
+\begin{document}\maketitle
+
+\section{Scope and method}
+The audit covered the navigation execution path from location acquisition to speech playback and
+Android Auto publication. Source files inspected in full or in context included
+\code{app/.../NavigationSessionManager.kt}, \code{app/AppContainer.kt},
+\code{app/AppViewModel.kt}, \code{core/location/AndroidLocationProvider.kt},
+\code{core/geo/Polyline.kt}, \code{core/geo/GeoPoint.kt}, \code{navigation/Navigation.kt},
+\code{routing/RouteModels.kt}, \code{routing/RoutingProviders.kt}, \code{routing/Gpx.kt},
+\code{routing/GpxJoin.kt}, \code{offline-router/OfflineRouter.kt},
+\code{road-analysis/RouteAnalysis.kt}, \code{road-analysis/DriveWarnings.kt},
+\code{driving-copilot/CopilotEngine.kt}, \code{driving-copilot/CopilotModels.kt},
+\code{driving-copilot/CopilotMessages.kt}, \code{tts/AndroidTtsSpeaker.kt},
+\code{android-auto/CarNavigationBridge.kt}, \code{app/SnapshotStore.kt}, the profile policy
+(\code{driving-profile}) and the existing navigation, routing, road-analysis and copilot tests.
+Non-navigation subsystems (vehicle health, gear advisor, trip analytics, intelligence engines and
+offline map packaging) were inspected where they produce navigation events or speech; they were not
+audited as standalone domains.
+
+Findings are classified as \emph{confirmed defect} (reproduced directly from the current code path),
+\emph{architectural weakness} (a structural source of inconsistent behaviour), \emph{potential defect
+requiring reproduction} (suspected only, not claimed as a bug), \emph{missing validation} (no
+automated or hardware verification), or \emph{performance problem}. No unchanged suspicious component
+was modified solely because it looked suspicious.
+
+\section{Execution and dependency map (audited)}
+The original data flow was:
+\begin{verbatim}
+AndroidLocationProvider -> NMEAS/GPS+NETWORK callbacks -> onLocationFix
+  -> raw UI/telemetry update -> RouteTracker.onFix -> MapMatcher.onFix
+  -> RouteProgress (progress, status, nextManeuver by RouteTracker)
+  -> processProgress:
+       (a) off-route trigger -> scope.launch recalculateRoute (no token)
+       (b) CopilotEngine.onVehicleState(progress only) -> own maneuver scan
+           -> AnnouncementQueue -> AppContainer speaker loop -> AndroidTtsSpeaker
+       (c) TripRecorder / Intelligence / GearAdvisor use progress
+       (d) CarNavigationBridge.update using _ui snapshot (async collector)
+\end{verbatim}
+Locations, transforms and authorities before the overhaul:
+\begin{itemize}
+\item Raw position and timestamps originated in \code{AndroidLocationProvider}; GPS and network
+updates on the same listener were not merged, validated or ordered.
+\item Filtering/smoothing was limited to the matcher continuity window; no position, heading or
+speed estimation stage existed. \code{MapMatcher} received the raw fix directly.
+\item Route progress was computed only by \code{MapMatcher}/\code{RouteTracker}; the copilot,
+gear/intelligence and Android Auto bridge each derived or read copies of progress, and UI snapshot
+updates arrived through an asynchronous \code{StateFlow} collector.
+\item Maneuver selection existed in two places: \code{RouteTracker.nextManeuverFor} and
+\code{CopilotEngine.scheduleManeuvers}; the copilot rescanned \code{RouteAnalysis.maneuvers}
+independent of the tracker.
+\item Route step offsets came from provider distance sums, not from the decoded route geometry;
+OSRM maneuver locations were ignored and the OSRM end-offset expression did not clamp offsets.
+\item Speech requests had no session identity, expiration time, required confidence or authoritative
+snapshot version. The queue removed dedupe keys on dequeue and external producers had no history.
+\item Asynchronous rerouting wrote \code{activeRoute}, \code{tracker}, \code{generation} and
+\code{activeAnalysis} without a session/route token and swallowed cancellation inside
+\code{runCatching}.
+\end{itemize}
+
+\section{Confirmed defects}
+The following defects were confirmed by reading the implementation and reproduced with deterministic
+unit/integration tests (or direct code-path reproduction before correction).
+
+\begin{longtable}{@{}p{1.15cm}p{1.5cm}p{4.2cm}p{7.8cm}@{}}
+\toprule
+ID & Severity & Path / files & Defect, root cause, consequence, correction and regression test\\
+\midrule
+D-01 & High & \code{MapMatcher.onFix}, \code{Navigation.kt} & \textbf{Missing/zero reported speed froze guidance.} Window/continuity/heading used only
+\code{fix.speedMps}; speed null/0 produced \code{expectedMove=0} and a narrow window, pinning progress. The manager then derived movement from progress changes and also saw zero, gating TTS off. Correction: observed displacement speed, noise-aware movement, explicit speed confidence and missing/zero-speed tests in \code{GpsPipelineTest} and \code{NavigationSimulationTest}.\\
+D-02 & Critical & \code{onLocationFix}, \code{MapMatcher}, \code{GpsPipeline.kt} & \textbf{No GPS validation pipeline.} Invalid coordinates, zero/old/out-of-order/duplicate fixes, poor accuracy and implausible jumps could enter authoritative state; old fixes could regress progress. Correction: \code{GpsPositionFilter} validates coordinates, timestamp ordering, staleness, accuracy, jump limit and acceleration/speed envelope before matching; \code{NavigationPipeline} ignores rejected fixes. Tests: \code{GpsPipelineTest.rejectsInvalid...}, \code{NavigationPipelineTest.pipelineProduces...}.\\
+D-03 & High & \code{GpsPipeline.kt}, \code{onLocationFix} & \textbf{Stationary jitter and wrong reported speed produced false movement.} A high reported speed or GPS noise could satisfy movement hysteresis. Correction: noise anchor/envelope, sustained-direction detection, trusted speed acceleration clamp, confidence reductions. Tests: \code{stationaryGpsJitter...}, \code{incorrectHighReportedSpeed...}, \code{implausibleAcceleration...}, simulation \code{stationaryVehicleWithJitterStaysSilent}.\\
+D-04 & Medium & \code{GpsPipeline.kt}, \code{Navigation.kt} & \textbf{Raw heading trusted at low speed / ignored when speed missing.} Correction: separate raw/filtered heading, ignore GPS course at low speed, derive heading from consistent displacement, circular smoothing and confidence. Test: \code{headingIsIgnoredAtLowSpeedAndSmoothedAtSpeed}.\\
+D-05 & High & \code{RoutingProviders.kt}, \code{RouteGeometry.kt}, \code{GpxJoin.kt} & \textbf{Provider step offsets not reconciled with geometry.} OSRM computed end offsets from provider distances with a non-clamping bound and ignored \code{maneuver.location}; Valhalla/GPX joins could drift from decoded geometry. Navigation announced wrong maneuver offsets/distances. Correction: maneuver anchors, \code{RouteGeometryReconciler} computes authoritative geometry length, monotonic anchored offsets, contiguous intervals, DEPART/ARRIVE guarantees; GPX join/trim re-run reconciliation. Tests: \code{RouteGeometryTest} (5 tests), routing/GPX tests.\\
+D-06 & High & \code{CopilotEngine.kt}, \code{NavigationState.kt} & \textbf{Two independent next-maneuver authorities.} Copilot rescanned maneuvers from progress while tracker selected next maneuver; stale/incorrect next selections could be announced. Correction: immutable snapshot contains \code{ManeuverSelector} selection, lifecycle and ID; copilot uses authoritative step/distance when provided and refuses to guess otherwise. Tests: \code{NavigationPipelineTest.maneuverSelector...}, \code{AnnouncementSchedulerTest.engineUsesAuthoritativeNextManeuver...}, simulation maneuver checks.\\
+D-07 & High & \code{CopilotModels.kt}, \code{AnnouncementScheduler.kt} & \textbf{Messages lacked validity context.} No session ID, expiration, confidence requirement or state relevance; validation before playback was limited to a target offset check. Correction: \code{sessionId}, \code{expiresAtMillis}, \code{requiredConfidence}, \code{targetEndOffsetMeters}, \code{routeBound}; \code{SpeechRequestValidator} checks session/generation, expiry, state, confidence and passed targets at scheduling and again immediately before playback. Tests: \code{AnnouncementSchedulerTest.validator...}, simulation checker.\\
+D-08 & Medium & \code{AnnouncementQueue}, \code{CopilotEngine.kt} & \textbf{Deduplication was incomplete.} Queue keys were removed on dequeue; external producers could re-enqueue the same announcement after it was spoken; TTS retry path could speak a timed-out request again. Correction: external announcement history with meaningful-change rule, delivered stage/maneuver sets, no automatic timeout retry, re-evaluation API. Tests: \code{engineInvalidates...DeduplicatesExternal}, \code{ttsTimeoutAndFailureAreNotRetriedDuplicate}.\\
+D-09 & Critical & \code{NavigationSessionManager.kt}, \code{CopilotEngine.kt}, \code{AppContainer.kt} & \textbf{Off-route/rerouting did not invalidate guidance.} Progress froze while off-route but the copilot continued scheduling from frozen progress; active TTS was not stopped on route replacement; old queued utterances could play. Correction: explicit states \code{OFF_ROUTE}/\code{REROUTING}, queue invalidation, TTS stop, watcher interrupts stale route/navigation state, old route marked unusable. Tests: \code{offRouteReroutingState...}, simulation \code{reroutingSuccess...}, \code{reroutingDuringActiveSpeech...}, \code{failedRerouting...}.\\
+D-10 & Critical & \code{NavigationSessionManager.recalculateRoute}, \code{SessionRouteAuthority} & \textbf{Rerouting had no transaction identity.} Concurrent/stale routing results could overwrite active route or a newer session; \code{runCatching} swallowed cancellation; validation of returned routes was absent. Correction: \code{SessionRouteAuthority} tokens for session/generation/reroute request, timeout, geometry/endpoint validation, re-analysis before atomic install, stale result rejection, recovery cancellation, retry cooldown. Tests: routing/reconciliation tests, \code{sessionRouteAuthorityRejects...}, simulation reroute success/failure/return.\\
+D-11 & Medium & \code{startRealLocation}, \code{NavigationSessionManager.kt} & \textbf{Cancellation reported as error.} Cancelling \code{locationJob} on stop threw \code{CancellationException} caught by \code{runCatching}, updating UI with a location error. Correction: rethrow cancellation explicitly.\\
+D-12 & High & \code{NavigationSessionManager}, \code{AppContainer}, \code{CarNavigationBridge} & \textbf{Multiple progress sources.} A collector wrote \code{currentProgressMeters} from copilot snapshots while \code{processProgress} wrote it separately; Android Auto read \code{_ui.value.snapshot} from an asynchronous collector, so Auto/UI could use a previous tick while progress used the current one. Correction: one immutable \code{NavigationSnapshot} per update, written synchronously to UI/copilot/container/Auto; speech validation uses the latest snapshot.\\
+D-13 & High & \code{AppContainer.startSpeakerLoop}, \code{AndroidTtsSpeaker.kt} & \textbf{TTS lifecycle and duplicate retry defects.} The speaker loop retried on timeout/audio focus failure; timeout could leave an engine utterance playing while retrying; \code{stop()} completed pending with a synthetic ID; initialization could leak an engine after timeout. Correction: no automatic timeout retry, deterministic stop/interruption, synchronized registration, cancellation cleanup, init mutex/timeout shutdown, single active utterance. Tests: simulation TTS failure/timeout/interruption/stop tests; Android engine code compiled and inspected.\\
+D-14 & Medium & \code{RouteTracker.nextManeuverFor}, \code{ManeuverSelector} & \textbf{Maneuver skipped 1 m before target.} Strict \code{target > progress + 1.0} excluded the upcoming maneuver near its offset and selected the following one. Correction: strict forward threshold with small execution epsilon; lifecycle tracker. Tests: \code{maneuverSelectorHandles...}, \code{maneuverLifecycleTracker...}.\\
+D-15 & High & \code{NavigationSessionManager}, \code{SnapshotStore.kt} & \textbf{Normalization prevented saved-route offline analysis reuse.} Reconciling the saved route created a new object, so \code{prepared.route === loaded.route} was always false and the saved offline analysis/corridor was discarded. Correction: normalize saved geometry/steps and request together, reuse analysis when route unchanged.\\
+D-16 & Medium & \code{Polyline.nearestPointInWindow}, \code{MapMatcher} & \textbf{Full-route slice/cumulative recomputation every fix.} The matcher copied and re-cumulated the whole route on every GPS update. Correction: cached cumulative distances and binary-searched segment window; single local search. Performance observation: long deterministic journey (720 fixes over 12 km) completes well inside the regression bound.\\
+D-17 & Medium & \code{CopilotModels.isStaleAt}, \code{CopilotEngine} & \textbf{Events behind the vehicle could still be spoken.} Point hazards used a 150 m behind threshold; target offsets were not bounded by interval ends. Correction: point hazards stale 5 m after target, intervals stale 5 m after their end; validator role. Tests: validator and simulation behind-event checks.\\
+D-18 & High & \code{NavigationState.kt}, \code{NavigationSessionManager} & \textbf{No explicit navigation state machine.} States were implicit in nullable progress/booleans; delayed callbacks could return navigation to previous states. Correction: explicit transition table with timestamp/session/generation guards, monotonic state version and snapshot version. Tests: \code{NavigationPipelineTest.stateMachine...}, rerouting state test.\\
+D-19 & Medium & \code{GpxJoinPlanner} & \textbf{GPX join offsets could diverge from joined geometry.} Correction: join/trim results pass through route geometry reconciliation. Tests: existing GPX join tests plus geometry reconciliation tests.
+\\
+D-20 & Medium & \code{NavigationSessionManager}, UI modes, \code{CopilotEngine.updateSnapshot} & \textbf{Old guidance remained visible in UI/HUD/Auto off-route.} Frozen progress still exposed the old maneuver/curve/hazard in UI and Auto while rerouting. Correction: snapshot/UI/Auto/Drive/HUD/Pedestrian suppress guidance when off-route, rerouting, GPS-lost/dead-reckoned or low confidence; speed limits remain available. Tests: simulation checks plus build verification.\\
+\bottomrule
+\end{longtable}
+
+\section{Architectural weaknesses}
+\begin{longtable}{@{}p{1.15cm}p{3.4cm}p{10.2cm}@{}}
+\toprule
+ID & Area & Weakness and resolution\\
+\midrule
+A-01 & Competing producers & Navigation, curves, hazards, health, fuel, diagnostics and trip messages could enqueue or speak independently with different rules. Resolved by one \code{CopilotEngine} decision engine, one \code{AnnouncementScheduler}, and validator-gated playback. Explicit user voice preview is blocked during navigation.\\
+A-02 & Missing session identity & No session/route generation carried by snapshots, queue entries or async results. Resolved by \code{sessionId}, \code{routeGeneration}, \code{SessionRouteAuthority} and request fields.\\
+A-03 & No authoritative snapshot & Downstream consumers derived independent position/progress/maneuver copies. Resolved by immutable versioned \code{NavigationSnapshot}.\\
+A-04 & Static priority only & Static priority ranks could place an optional curve ahead of an imminent mandatory maneuver; no speech-duration consideration or controlled interruption. Resolved by urgency classification, adaptive high-speed maneuver lead, scheduler interruption policy and TTS watcher.\\
+A-05 & No lifecycle model & Maneuvers had no explicit lifecycle. Resolved by \code{ManeuverLifecycleTracker} and lifecycle entries in the snapshot.\\
+A-06 & No deterministic replay of the real pipeline & Existing \code{CoDriverSimulatorEngine} was a UI preview feeding progress directly to the copilot, not the production location pipeline. Resolved by new \code{NavigationSimulation} using \code{NavigationPipeline}, \code{CopilotEngine} and scheduler, and by migrating the in-app \code{CoDriverSimulatorEngine} preview onto the same production navigation pipeline and scheduler.\\
+\bottomrule
+\end{longtable}
+
+\section{Follow-up hardening of remaining limitations}
+Following the initial overhaul, the remaining code-level limitations were addressed:
+\begin{itemize}
+\item \textbf{Parallel-road candidate geometry.} The production manager now passes bounded
+non-route OSM corridor ways (excluding route-matched way IDs) into \code{NavigationPipeline}. The
+matcher indexes alternatives in a spatial grid and requires a temporal, heading-consistent sequence
+of fixes where an alternative road is significantly closer before degrading/freezing progress and
+confirming off-route. This prevents progress advancing along a route when the vehicle is clearly on a
+parallel road while preserving on-route behaviour; test
+\code{NavigationPipelineTest.nearbyParallelRoadGeometry...}.
+\item \textbf{Playback controller extracted and tested.} The Android speaker-loop policy was moved
+into pure \code{SpeechPlaybackController} (\code{driving-copilot}) with \code{SpeechOutput}
+abstraction. Tests cover final validation, voice-disabled suppression, single-utterance ownership,
+stop/route replacement/degraded-navigation interruption, urgent maneuver preemption, timeout/failure
+without retry and exception containment: \code{SpeechPlaybackControllerTest} (7 tests).
+\item \textbf{Android Auto mapping extracted and tested.} \code{CarNavigationStateMapper} maps the
+authoritative snapshot/copilot snapshot/route analysis to \code{CarNavigationState} synchronously
+and suppresses obsolete guidance off-route/rerouting/GPS-degraded/arrival, including one alert per
+hazard and fraction/distance consistency. Tests: \code{CarNavigationStateMapperTest} (4 tests).
+\item \textbf{Preview simulator uses production pipeline.} \code{CoDriverSimulatorEngine} now feeds
+simulated fixes through \code{NavigationPipeline}, authoritative snapshots and
+\code{AnnouncementScheduler} instead of calling the copilot with a private progress value.
+\item \textbf{Provider robustness tests.} Incomplete/malformed OSRM and Valhalla responses and HTTP
+failures are rejected explicitly; OkHttp client default connect/read/call timeouts are asserted.
+\item \textbf{Emulator attempt.} A headless Android 15 emulator boot was attempted with the existing
+\code{roadcopilot_test} AVD (including reduced partition/memory flags); the emulator exited during
+its disk-space compatibility check because the host had only about 1.6 GB free (99\% used).
+Device/emulator runtime validation therefore remains blocked by environment disk capacity, not by
+the application build (APK builds and signature verification succeeded).
+\end{itemize}
+
+\section{Potential defects requiring reproduction and limitations}
+\begin{itemize}
+\item P-01 (potential, not claimed): platform TTS engines may fire \code{onDone} and \code{onStop}
+in unusual orders on specific devices; the new speaker ignores completions for removed utterance IDs
+and synchronizes stop/start, but this needs device instrumentation.
+\item P-02 (potential): real Android Auto projected audio routing and head-unit lifecycle were not
+executed in this environment; only compilation and the process-local bridge were verified.
+\item P-03 (potential): real GPS multipath in tunnels/urban canyons and provider clock skew beyond the
+configured 15 s staleness window were not measured on device.
+\item P-04 (potential): live OSRM/Valhalla/Overpass responses vary; provider fixtures, geometry
+reconciliation and timeouts were tested locally, not against public servers.
+\item M-01 (missing validation): no instrumented Android UI tests, physical Bluetooth OBD, real
+vehicle or physical Android Auto head unit were available.
+\item M-02 (missing validation): Android TTS engine initialization/audio focus was not run on a real
+device in this environment; pure simulation exercised timeout/failure/interruption semantics.
+\item P-05 (performance): no device CPU/memory profiler was run; JVM simulation provides a bounded
+regression check only.
+\end{itemize}
+
+\section{Root-cause summary}
+The dominant root causes were: (1) raw location fixes and provider metadata were treated as
+authoritative without validation or reconciliation; (2) route progress, maneuver selection and
+distance were recomputed independently by several consumers; (3) speech was a queue of independent
+producers without validity/session/expiry/confidence contracts; and (4) rerouting and lifecycle
+transitions were not transactional. The overhaul addresses each at its source rather than tuning
+thresholds or suppressing speech.
+
+\end{document}

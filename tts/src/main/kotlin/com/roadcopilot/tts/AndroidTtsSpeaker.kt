@@ -7,6 +7,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import com.roadcopilot.audio.AudioFocusManager
 import com.roadcopilot.copilot.SpeechRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,17 +61,24 @@ class AndroidTtsSpeaker(
     private val _state = MutableStateFlow<TtsState>(TtsState.Uninitialized)
     override val state: StateFlow<TtsState> = _state.asStateFlow()
     private val mutex = Mutex()
+    private val initMutex = Mutex()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<SpeakResult>>()
+    private val stateLock = Any()
     private var tts: TextToSpeech? = null
     private var initDeferred: CompletableDeferred<Boolean>? = null
-    private var released = false
+    @Volatile private var activeUtteranceId: String? = null
+    @Volatile private var released = false
 
     private val initListener = TextToSpeech.OnInitListener { status ->
-        if (status == TextToSpeech.SUCCESS) {
+        if (released) {
+            initDeferred?.complete(false)
+        } else if (status == TextToSpeech.SUCCESS) {
             val engine = tts
             if (engine != null) {
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {}
+                    override fun onStart(utteranceId: String?) {
+                        if (utteranceId != null && pending.containsKey(utteranceId)) activeUtteranceId = utteranceId
+                    }
                     override fun onDone(utteranceId: String?) { complete(utteranceId, SpeakResult.Completed(utteranceId ?: "")) }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) { complete(utteranceId, SpeakResult.Failed(utteranceId ?: "", "tts_error")) }
@@ -94,20 +102,33 @@ class AndroidTtsSpeaker(
 
     private fun complete(utteranceId: String?, result: SpeakResult) {
         if (utteranceId == null) return
+        if (activeUtteranceId == utteranceId) activeUtteranceId = null
         pending.remove(utteranceId)?.complete(result)
     }
 
-    private suspend fun ensureInitialized(): Boolean {
-        if (released) return false
-        tts?.let { if (_state.value is TtsState.Ready) return true }
+    private suspend fun ensureInitialized(): Boolean = initMutex.withLock {
+        if (released) return@withLock false
+        tts?.let {
+            when (_state.value) {
+                is TtsState.Ready -> return@withLock true
+                is TtsState.LanguageUnavailable -> return@withLock true
+                else -> Unit
+            }
+        }
         _state.value = TtsState.Initializing
         val deferred = CompletableDeferred<Boolean>()
         initDeferred = deferred
         val engine = withContext(Dispatchers.Main) { TextToSpeech(appContext, initListener) }
         tts = engine
         val ok = withTimeoutOrNull(10_000L) { deferred.await() } ?: false
-        if (!ok && _state.value !is TtsState.Error) _state.value = TtsState.Error("tts_init_timeout")
-        return ok
+        if (!ok) {
+            if (_state.value !is TtsState.Error) _state.value = TtsState.Error("tts_init_timeout")
+            // Do not leak an engine that failed to initialise in time; it may complete later.
+            runCatching { engine.shutdown() }
+            if (tts === engine) tts = null
+        }
+        initDeferred = null
+        ok
     }
 
     private fun localeFor(language: String): Locale = when {
@@ -144,6 +165,7 @@ class AndroidTtsSpeaker(
 
     override suspend fun speak(request: SpeechRequest): SpeakResult = mutex.withLock {
         val utteranceId = "rc-" + UUID.randomUUID()
+        if (released) return@withLock SpeakResult.Failed(utteranceId, "tts_released")
         if (!ensureInitialized()) return@withLock SpeakResult.Failed(utteranceId, "tts_not_initialized")
         val engine = tts ?: return@withLock SpeakResult.Failed(utteranceId, "tts_not_initialized")
         val locale = localeFor(request.language)
@@ -153,13 +175,7 @@ class AndroidTtsSpeaker(
             return@withLock SpeakResult.Failed(utteranceId, "language_unavailable_${request.language}")
         }
         val voice = pickVoice(engine, request.language, request.voiceName)
-        if (voice != null) {
-            runCatching { engine.voice = voice }
-            // A network-required voice without connectivity fails in the engine; report availability honestly.
-            if (voice.isNetworkConnectionRequired && request.voiceName != null) {
-                // The user explicitly selected this voice; let the engine decide and surface errors via onError.
-            }
-        }
+        if (voice != null) runCatching { engine.voice = voice }
         runCatching { engine.setSpeechRate(request.speechRate.coerceIn(0.5f, 2.0f)) }
         runCatching { engine.setAudioAttributes(audioFocusManager.audioAttributes()) }
         if (!audioFocusManager.requestFocus()) {
@@ -167,20 +183,45 @@ class AndroidTtsSpeaker(
             return@withLock SpeakResult.Failed(utteranceId, "audio_focus_unavailable")
         }
         val deferred = CompletableDeferred<SpeakResult>()
-        pending[utteranceId] = deferred
         val params = Bundle()
-        val result = engine.speak(request.text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-        if (result != TextToSpeech.SUCCESS) {
-            pending.remove(utteranceId)
-            audioFocusManager.abandonFocus()
-            return@withLock SpeakResult.Failed(utteranceId, "tts_speak_failed_$result")
-        }
-        val outcome = withTimeoutOrNull(estimateTimeoutMs(request.text)) { deferred.await() }
-            ?: run {
-                pending.remove(utteranceId)
-                runCatching { engine.stop() }
-                SpeakResult.Failed(utteranceId, "tts_timeout")
+        val started = synchronized(stateLock) {
+            if (released) {
+                -1
+            } else {
+                pending[utteranceId] = deferred
+                activeUtteranceId = utteranceId
+                val result = runCatching {
+                    engine.speak(request.text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                }.getOrDefault(TextToSpeech.ERROR)
+                if (result != TextToSpeech.SUCCESS) {
+                    pending.remove(utteranceId)
+                    if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                }
+                result
             }
+        }
+        if (started != TextToSpeech.SUCCESS) {
+            audioFocusManager.abandonFocus()
+            return@withLock SpeakResult.Failed(utteranceId, if (started == -1) "tts_released" else "tts_speak_failed_$started")
+        }
+        val outcome = try {
+            withTimeoutOrNull(estimateTimeoutMs(request.text)) { deferred.await() }
+        } catch (e: CancellationException) {
+            synchronized(stateLock) {
+                pending.remove(utteranceId)
+                if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                runCatching { engine.stop() }
+            }
+            audioFocusManager.abandonFocus()
+            throw e
+        } ?: run {
+            synchronized(stateLock) {
+                pending.remove(utteranceId)
+                if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                runCatching { engine.stop() }
+            }
+            SpeakResult.Failed(utteranceId, "tts_timeout")
+        }
         audioFocusManager.abandonFocus()
         outcome
     }
@@ -188,17 +229,25 @@ class AndroidTtsSpeaker(
     private fun estimateTimeoutMs(text: String): Long = (6_000L + text.length * 80L).coerceAtMost(60_000L)
 
     override fun stop() {
-        runCatching { tts?.stop() }
-        pending.values.forEach { it.complete(SpeakResult.Interrupted("stopped")) }
-        pending.clear()
+        synchronized(stateLock) {
+            runCatching { tts?.stop() }
+            val entries = pending.entries.toList()
+            pending.clear()
+            activeUtteranceId = null
+            entries.forEach { (id, deferred) -> deferred.complete(SpeakResult.Interrupted(id)) }
+        }
         audioFocusManager.abandonFocus()
     }
 
     override fun shutdown() {
         released = true
         stop()
-        runCatching { tts?.shutdown() }
-        tts = null
+        synchronized(stateLock) {
+            runCatching { tts?.shutdown() }
+            tts = null
+            initDeferred?.complete(false)
+            initDeferred = null
+        }
         _state.value = TtsState.Uninitialized
     }
 }

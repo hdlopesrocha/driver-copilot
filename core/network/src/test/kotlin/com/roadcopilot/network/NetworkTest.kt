@@ -22,6 +22,15 @@ class NetworkServicesTest {
     private val endpoints = NetworkEndpoints().copy(elevationBaseUrl = "https://elev.example")
 
     @Test
+    fun defaultHttpClientHasBoundedConnectReadAndCallTimeouts() {
+        val client = OkHttpJsonClient.defaultClient()
+        assertEquals(15_000, client.connectTimeoutMillis)
+        assertEquals(30_000, client.readTimeoutMillis)
+        assertEquals(45_000, client.callTimeoutMillis)
+        assertTrue(client.retryOnConnectionFailure)
+    }
+
+    @Test
     fun nominatimSearchParsesPlacesAndRespectsQuery() = runTest {
         val client = FakeHttpClient { _, _, _ ->
             HttpResult(200, """[{"place_id":123,"lat":"38.7223","lon":"-9.1393","display_name":"Lisboa, Portugal","boundingbox":["38.65","38.80","-9.23","-9.08"],"category":"boundary","type":"administrative"}]""")

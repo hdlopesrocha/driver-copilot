@@ -144,8 +144,17 @@ fun HudScreen(
     } else {
         liveFix?.bearingDegrees?.takeIf { it.isFinite() }?.toFloat() ?: 0f
     }
-    val warnings = remember(navUi.analysis, navUi.routeGeneration, progressMeters) {
-        DriveWarningSelector.select(navUi.analysis, progressMeters)
+    val guidanceAvailable = !navUi.active || (
+        navUi.progress?.status != MatchStatus.OFF_ROUTE &&
+            navUi.progress?.gpsLost != true &&
+            navUi.snapshot.routeMatchConfidence >= 0.35 &&
+            navUi.snapshot.navigationState != com.roadcopilot.navigation.NavigationState.OFF_ROUTE &&
+            navUi.snapshot.navigationState != com.roadcopilot.navigation.NavigationState.REROUTING &&
+            navUi.snapshot.navigationState != com.roadcopilot.navigation.NavigationState.STOPPED
+        )
+    val warnings = remember(navUi.analysis, navUi.routeGeneration, progressMeters, guidanceAvailable) {
+        val raw = DriveWarningSelector.select(navUi.analysis, progressMeters)
+        if (guidanceAvailable) raw else com.roadcopilot.road.DriveWarnings(speedLimitKph = raw.speedLimitKph)
     }
     val speedKmh = if (navUi.active) {
         speedState.activeSpeedKmh ?: navUi.gpsSpeedKmh ?: liveSpeedKmh

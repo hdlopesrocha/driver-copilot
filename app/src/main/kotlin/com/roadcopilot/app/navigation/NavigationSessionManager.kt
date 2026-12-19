@@ -54,10 +54,17 @@ import com.roadcopilot.hazard.HazardSource
 import com.roadcopilot.hazard.HazardType
 import com.roadcopilot.hazard.MappingStatus
 import com.roadcopilot.hazard.OsmCorridor
+import com.roadcopilot.navigation.ManeuverLifecycle
 import com.roadcopilot.navigation.MatchStatus
+import com.roadcopilot.navigation.NavigationPipeline
+import com.roadcopilot.navigation.NavigationRoadEvent
+import com.roadcopilot.navigation.NavigationSnapshot
+import com.roadcopilot.navigation.NavigationState
+import com.roadcopilot.navigation.RoadAlternative
 import com.roadcopilot.navigation.RouteProgress
 import com.roadcopilot.navigation.RouteSimulator
 import com.roadcopilot.navigation.RouteTracker
+import com.roadcopilot.navigation.SessionRouteAuthority
 import com.roadcopilot.network.NominatimPlaceSearch
 import com.roadcopilot.network.OpenTopoDataElevationProvider
 import com.roadcopilot.network.WeatherBundle
@@ -74,10 +81,11 @@ import com.roadcopilot.routing.GpxCodec
 import com.roadcopilot.routing.GpxJoinPlanner
 import com.roadcopilot.routing.OsrmRoutingProvider
 import com.roadcopilot.routing.Route
-import com.roadcopilot.routing.RouteRequest
-import com.roadcopilot.routing.RouteResponse
+import com.roadcopilot.routing.RouteGeometryReconciler
 import com.roadcopilot.routing.RoutePlanOptions
 import com.roadcopilot.routing.RoutePlanPolicy
+import com.roadcopilot.routing.RouteRequest
+import com.roadcopilot.routing.RouteResponse
 import com.roadcopilot.routing.RouteStrategy
 import com.roadcopilot.routing.RoutingProfile
 import com.roadcopilot.routing.RoutingProvider
@@ -98,6 +106,7 @@ import com.roadcopilot.vehicle.TelemetryStatus
 import com.roadcopilot.vehicle.TransmissionType
 import com.roadcopilot.vehicle.VehicleConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -109,6 +118,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -116,6 +127,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -194,7 +206,10 @@ class NavigationSessionManager @Inject constructor(
     private val _ui = MutableStateFlow(NavigationUiState(profileName = container.profileEngine.active.value.name))
     val ui: StateFlow<NavigationUiState> = _ui.asStateFlow()
 
-    private var tracker: RouteTracker? = null
+    private var navigationPipeline: NavigationPipeline? = null
+    private val sessionMutex = Mutex()
+    private val routeAuthority = SessionRouteAuthority()
+    private var sessionId: String = ""
     private var activeRoute: Route? = null
     private var activeAnalysis: RouteAnalysis? = null
     private var activeRouteId: String? = null
@@ -215,12 +230,14 @@ class NavigationSessionManager @Inject constructor(
     private var gpsLostJob: Job? = null
     private var finishingJob: Job? = null
     private var recalcJob: Job? = null
+    private var rerouteToken: SessionRouteAuthority.ResultToken? = null
     private var ending = false
     private var arrivalHandled = false
     private var recalculating = false
     private var lastRecalcAttemptAt = 0L
     private var lastFix: LocationFix? = null
     private var lastFixTimestamp = 0L
+    @Volatile private var lastFixReceivedAtMillis = 0L
     private var vehicleMoving = false
     private var movingSinceMillis: Long? = null
     private var stationarySinceMillis: Long? = null
@@ -244,7 +261,6 @@ class NavigationSessionManager @Inject constructor(
         CarNavigationBridge.onStopNavigationRequested = { stopNavigation() }
         scope.launch {
             container.copilotEngine.snapshot.collect { snapshot ->
-                container.currentProgressMeters = snapshot.progressMeters
                 _ui.update { it.copy(snapshot = snapshot) }
             }
         }
@@ -267,7 +283,8 @@ class NavigationSessionManager @Inject constructor(
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }.getOrDefault(false)
 
-    private fun currentOrigin(): GeoPoint? = lastFix?.point ?: container.locationProvider.lastKnownFix()?.point
+    private fun currentOrigin(): GeoPoint? =
+        lastFix?.point ?: container.locationProvider.lastKnownFix(maxAgeMillis = 30_000L, nowMillis = container.time.nowMillis())?.point
 
     suspend fun search(query: String): Result<List<Place>> = runCatching {
         val settings = container.settingsRepository.current()
@@ -434,7 +451,7 @@ class NavigationSessionManager @Inject constructor(
         suspend fun routeOffline(): Result<RouteResponse> {
             val downloaded = container.offlineRoutingProvider.route(request)
             if (downloaded.isSuccess || !allowSnapshotCorridor) return downloaded
-            val corridor = activeCorridor ?: corridorOverride ?: return downloaded
+            val corridor = corridorOverride ?: activeCorridor ?: return downloaded
             val snapshot = routeViaActiveCorridor(request, corridor)
             if (snapshot.isSuccess) return snapshot
             val providerError = downloaded.exceptionOrNull()
@@ -533,6 +550,54 @@ class NavigationSessionManager @Inject constructor(
 
     private fun shortestRoute(response: RouteResponse): Route =
         (listOf(response.primary) + response.alternatives).minByOrNull { it.distanceMeters } ?: response.primary
+
+    /** Validates and reconciles provider step metadata with the decoded route geometry. */
+    private fun normalizeRoute(route: Route): Route = RouteGeometryReconciler.reconcile(route)
+
+    /**
+     * Non-route OSM ways around the active route used for parallel-road discrimination. Ways that
+     * supplied the active route geometry are excluded; a bounded number of nearby ways is passed to
+     * the matcher, where a spatial grid keeps per-fix checks local.
+     */
+    private fun buildRoadAlternatives(corridor: OsmCorridor?, analysis: RouteAnalysis): List<RoadAlternative> {
+        if (corridor == null) return emptyList()
+        val routeWayIds = analysis.roadSegments.mapNotNull { it.wayId }.toSet()
+        return corridor.ways.asSequence()
+            .filter { it.id !in routeWayIds && it.points.size >= 2 }
+            .map { way -> RoadAlternative("way:${way.id}", way.points) }
+            .take(250)
+            .toList()
+    }
+
+    private fun mapRouteEvents(analysis: RouteAnalysis): List<NavigationRoadEvent> {
+        val events = ArrayList<NavigationRoadEvent>(analysis.curves.size + analysis.hazards.size)
+        for (rc in analysis.curves) {
+            events.add(
+                NavigationRoadEvent(
+                    id = rc.id, category = "CURVE", startOffsetMeters = rc.entryOffsetMeters,
+                    endOffsetMeters = rc.exitOffsetMeters,
+                    severityRank = when (rc.curve.category) {
+                        CurveCategory.VERY_SHARP -> 4; CurveCategory.SHARP -> 3; CurveCategory.MODERATE -> 2
+                        CurveCategory.SLIGHT -> 1; CurveCategory.VERY_SLIGHT -> 0
+                    },
+                    confidence = rc.curve.confidence, label = rc.roadName,
+                ),
+            )
+        }
+        for (h in analysis.hazards) {
+            val start = h.startOffsetMeters ?: continue
+            events.add(
+                NavigationRoadEvent(
+                    id = h.id,
+                    category = if (h.category == com.roadcopilot.hazard.HazardCategory.ELEVATION) "ELEVATION" else "HAZARD",
+                    startOffsetMeters = start, endOffsetMeters = h.endOffsetMeters,
+                    severityRank = 4 - h.severity.ordinal, confidence = h.confidence,
+                    label = h.type.name,
+                ),
+            )
+        }
+        return events.sortedBy { it.startOffsetMeters }
+    }
 
     /**
      * Starts a GPX trail from [origin]: when already on the trail it trims the trail to that point;
@@ -657,7 +722,11 @@ class NavigationSessionManager @Inject constructor(
                 trailRoute, origin, settings, allowSnapshotCorridor = false,
                 corridorOverride = null, language = language, profileOverride = profileOverride,
             )
-        }.onSuccess { (route, offlineUsed, notice) ->
+        }.onSuccess { (rawRoute, offlineUsed, notice) ->
+            val route = runCatching { normalizeRoute(rawRoute) }.getOrElse { e ->
+                _ui.update { it.copy(planning = false, error = e.message ?: "Geometria de rota GPX inválida.") }
+                return@onSuccess
+            }
             plannedGpxTrail = trailRoute
             _ui.update {
                 it.copy(
@@ -705,7 +774,12 @@ class NavigationSessionManager @Inject constructor(
             Triple(result, settings, vehicle)
         }.onSuccess { (triple, settings, vehicle) ->
             val (response, offlineUsed, notice) = triple
-            val routes = listOf(response.primary) + response.alternatives
+            val routes = runCatching {
+                (listOf(response.primary) + response.alternatives).map { normalizeRoute(it) }
+            }.getOrElse { e ->
+                _ui.update { it.copy(planning = false, error = e.message ?: "Geometria de rota inválida.") }
+                return@onSuccess
+            }
             val ranking = if (rallyModeActive) null else computeRouteRanking(routes, settings, vehicle, profileOverride)
             val recommendedIndex = ranking?.recommendedRouteId?.removePrefix("plan-")?.toIntOrNull()?.takeIf { it in routes.indices } ?: 0
             val selectedRoute = routes[recommendedIndex]
@@ -854,7 +928,8 @@ class NavigationSessionManager @Inject constructor(
         val destName = ui.destinationName ?: "Destino"
         val trail = plannedGpxTrail ?: if (route.providerId == "gpx") route else null
         val prepared = runCatching {
-            prepareStartRoute(route, dest, destName, trail, savedCorridor = null)
+            val p = prepareStartRoute(route, dest, destName, trail, savedCorridor = null)
+            p.copy(route = normalizeRoute(p.route))
         }.getOrElse { e ->
             _ui.update { it.copy(error = e.message ?: "Não foi possível preparar a rota a partir da posição atual.") }
             return
@@ -880,12 +955,18 @@ class NavigationSessionManager @Inject constructor(
         val destName = entity.destinationName ?: entity.name ?: "Destino"
         _ui.update { it.copy(analyzing = true, error = null, notice = null, destinationName = destName) }
         val preparedResult = runCatching {
-            val loaded = container.snapshotStore.load(entity) ?: error("O instantâneo offline desta rota não está disponível.")
+            val rawLoaded = container.snapshotStore.load(entity) ?: error("O instantâneo offline desta rota não está disponível.")
+            val normalizedRoute = normalizeRoute(rawLoaded.route)
+            val normalizedRequest = rawLoaded.request.copy(
+                routeId = entity.id, geometry = normalizedRoute.geometry, steps = normalizedRoute.steps,
+            )
+            val loaded = rawLoaded.copy(route = normalizedRoute, request = normalizedRequest)
             val dest = GeoPoint(entity.destLat, entity.destLon)
             val isGpx = entity.providerId == "gpx" || loaded.route.providerId == "gpx"
             val trail = if (isGpx) loaded.route else null
             val prepared = prepareStartRoute(loaded.route, dest, destName, trail, loaded.request.corridor)
-            loaded to prepared
+            val normalizedPrepared = if (prepared.route === loaded.route) prepared else prepared.copy(route = normalizeRoute(prepared.route))
+            loaded to normalizedPrepared
         }
         preparedResult.onSuccess { (loaded, prepared) ->
             val reuseSavedAnalysis = prepared.route === loaded.route
@@ -1182,14 +1263,26 @@ class NavigationSessionManager @Inject constructor(
             persistRouteAndAnalysis(route, routeId, destinationName, request, analysis)
             container.snapshotStore.snapshotFile(routeId).let { if (request != null && !it.exists()) runCatching { container.snapshotStore.save(routeId, request!!, container.time.nowMillis(), rallyMode = route.rallyMode) } }
 
+            val newSessionId = UUID.randomUUID().toString()
+            sessionId = newSessionId
+            generation = routeAuthority.beginSession(newSessionId, routeId)
             activeRoute = route; activeAnalysis = analysis; activeRouteId = routeId
-            tracker = RouteTracker(routeId, route.geometry, route.steps, initialProgressMeters = initialProgressMeters)
-            generation += 1
-            container.copilotEngine.onRoute(analysis, generation)
+            val pipeline = NavigationPipeline(
+                sessionId = newSessionId, routeGeneration = generation, routeId = routeId,
+                geometry = route.geometry, steps = route.steps, events = mapRouteEvents(analysis),
+                initialProgressMeters = initialProgressMeters, initialState = NavigationState.INITIALIZING,
+                roadAlternatives = buildRoadAlternatives(request?.corridor, analysis),
+            )
+            navigationPipeline = pipeline
+            rerouteToken = null
+            recalcJob?.cancel(); recalcJob = null
+            container.copilotEngine.onRoute(analysis, generation, newSessionId)
             container.gearAdvisor.reset(); container.setGearResult(null)
-            lastAlertHazardId = null; arrivalHandled = false; recalculating = false; manualGearOverride = null
-            previousObservedGear = null; previousObservedRpm = null; lastFix = null; lastFixTimestamp = 0L
+            lastAlertHazardId = null; arrivalHandled = false; recalculating = false; lastRecalcAttemptAt = 0L; manualGearOverride = null
+            previousObservedGear = null; previousObservedRpm = null; lastFix = null; lastFixTimestamp = 0L; lastFixReceivedAtMillis = 0L
             lastNewsletterServiceUpdate = 0L
+            container.latestNavigationSnapshot = pipeline.currentSnapshot
+            container.navigationClockMillis = 0L
 
             val settings = container.settingsRepository.current()
             val profile = container.profileEngine.active.value
@@ -1260,17 +1353,24 @@ class NavigationSessionManager @Inject constructor(
             } else if (settings.obdAutoConnect && settings.obdAdapterAddress != null) {
                 runCatching { container.connectObd() }
             }
-            updateCarBridge(null)
+            updateCarBridge(pipeline.currentSnapshot, null, container.copilotEngine.snapshot.value)
+            val waitingSnapshot = pipeline.markWaitingForGps(now)
+            container.latestNavigationSnapshot = waitingSnapshot
+            _ui.update { it.copy(snapshot = container.copilotEngine.snapshot.value) }
             if (useSimulation) startSimulation(route, initialProgressMeters) else startRealLocation()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ending = false
-            activeRoute = null; activeAnalysis = null; tracker = null
+            activeRoute = null; activeAnalysis = null; activeRouteId = null; navigationPipeline = null
+            routeAuthority.endSession()
             vehicleMoving = false
             movingSinceMillis = null
             stationarySinceMillis = null
             lastMovementProgressAt = 0L
             container.navigationActive = false
             container.vehicleMoving = false
+            container.latestNavigationSnapshot = null
             _ui.update { it.copy(active = false, analyzing = false, error = e.message ?: "Falha ao iniciar a navegação.") }
         }
     }
@@ -1283,9 +1383,11 @@ class NavigationSessionManager @Inject constructor(
             return
         }
         locationJob = scope.launch {
-            runCatching {
+            try {
                 container.locationProvider.locationUpdates(1_000L, 0f).collect { fix -> onLocationFix(fix, simulated = false) }
-            }.onFailure { e ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 _ui.update { it.copy(notice = "Localização indisponível: ${e.message}. Verifique o GPS e as permissões.") }
             }
         }
@@ -1295,8 +1397,8 @@ class NavigationSessionManager @Inject constructor(
                 delay(1_000)
                 if (!_ui.value.active || arrivalHandled) continue
                 val now = container.time.nowMillis()
-                val lastTs = lastFixTimestamp
-                if (lastTs > 0 && now - lastTs > 3_000L) onGpsLostTick()
+                val lastReceipt = lastFixReceivedAtMillis
+                if (lastReceipt > 0L && now - lastReceipt > 3_000L) onGpsLostTick(now)
             }
         }
     }
@@ -1312,62 +1414,61 @@ class NavigationSessionManager @Inject constructor(
                 simulator.speedKmh = container.simulatorSpeedKmh.coerceIn(0.0, 200.0)
                 simulator.gpsDropout = container.simulatorDropout
                 val fix = simulator.advance(1.0)
-                if (fix != null) onLocationFix(fix, simulated = true) else onGpsLostTick()
+                if (fix != null) onLocationFix(fix, simulated = true) else onGpsLostTick(simulator.timestampMillis)
             }
         }
     }
 
-    private fun startGpsLossTickerForSimulationIfNeeded() { /* simulation loop calls onGpsLostTick directly when fixes are absent */ }
-
-    private suspend fun onLocationFix(fix: LocationFix, simulated: Boolean) {
-        if (!_ui.value.active || ending || arrivalHandled) return
-        val currentTracker = tracker ?: return
-        val previousFix = lastFix
+    private suspend fun onLocationFix(fix: LocationFix, simulated: Boolean) = sessionMutex.withLock {
+        if (!_ui.value.active || ending || arrivalHandled) return@withLock
+        val pipeline = navigationPipeline ?: return@withLock
+        val now = container.time.nowMillis()
+        val referenceNow = if (simulated) fix.timestampMillis else now
+        val snapshot = pipeline.onFix(fix, referenceNow)
+        container.latestNavigationSnapshot = snapshot
+        if (snapshot.gpsRejectionReason != null) {
+            // Invalid/stale/out-of-order/jump fixes never enter the authoritative state. Only a
+            // degraded authoritative transition is propagated to the copilot/UI.
+            if (snapshot.state == NavigationState.GPS_DEGRADED) {
+                val progress = pipeline.lastProgress
+                if (progress != null) processSnapshot(snapshot, null, simulated)
+            }
+            return@withLock
+        }
         lastFix = fix
-        lastFixTimestamp = fix.timestampMillis
-        val reportedSpeedKmh = fix.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)?.takeIf { it <= 300.0 }
-        val derivedSpeedKmh = previousFix?.let { previous ->
-            val dtSeconds = (fix.timestampMillis - previous.timestampMillis) / 1000.0
-            if (dtSeconds in 0.2..10.0) {
-                (GeoMath.haversineMeters(previous.point, fix.point) / dtSeconds * 3.6).takeIf { it.isFinite() && it <= 300.0 }
-            } else null
-        }
-        _ui.update {
-            it.copy(
-                gpsPosition = fix.point,
-                gpsBearingDegrees = fix.bearingDegrees?.takeIf { bearing -> bearing.isFinite() },
-                gpsSpeedKmh = reportedSpeedKmh ?: derivedSpeedKmh,
-            )
-        }
-        container.telemetry.onGpsSpeed(fix.speedMps, fix.timestampMillis)
-        val progress = currentTracker.onFix(fix)
-        processProgress(progress, fix, simulated)
+        lastFixTimestamp = snapshot.gpsTimestampMillis
+        if (!simulated) lastFixReceivedAtMillis = now
+        container.telemetry.onGpsSpeed(snapshot.speedMps, snapshot.gpsTimestampMillis)
+        processSnapshot(snapshot, fix, simulated)
     }
 
-    private suspend fun onGpsLostTick() {
-        if (!_ui.value.active || ending || arrivalHandled) return
-        val currentTracker = tracker ?: return
-        val now = container.time.nowMillis()
-        val progress = currentTracker.onGpsLost(now)
-        processProgress(progress.copy(gpsLost = true, status = MatchStatus.DEGRADED), lastFix, simulated = _ui.value.simulation)
+    private suspend fun onGpsLostTick(timestampMillis: Long) = sessionMutex.withLock {
+        if (!_ui.value.active || ending || arrivalHandled) return@withLock
+        val pipeline = navigationPipeline ?: return@withLock
+        val snapshot = pipeline.onGpsLost(timestampMillis)
+        container.latestNavigationSnapshot = snapshot
+        processSnapshot(snapshot, pipeline.lastAcceptedFix, _ui.value.simulation)
     }
 
     /** Returns the effective speed (km/h) used for movement gating and guidance pacing. */
-    private fun updateMovementState(now: Long, speedKmh: Double?, progressMeters: Double): Double {
+    private fun updateMovementState(now: Long, speedKmh: Double?, snapshot: NavigationSnapshot): Double {
         val measuredSpeed = speedKmh?.takeIf { it.isFinite() && it >= 0.0 }
         var speed = measuredSpeed ?: 0.0
-        // Fallback when no usable speed reading exists: derive it from route progress change.
-        if (measuredSpeed == null || measuredSpeed < 0.5) {
+        // Fallback when no usable OBD/GPS speed reading exists: derive it from authoritative
+        // route-progress change and from the filtered GPS speed estimate.
+        if (speed < 0.5) {
             val dt = (now - lastMovementProgressAt) / 1000.0
             if (lastMovementProgressAt > 0L && dt in 0.2..10.0) {
-                val delta = progressMeters - lastMovementProgress
+                val delta = snapshot.distanceAlongRouteMeters - lastMovementProgress
                 if (delta > 1.5) {
                     val progressSpeedKmh = delta / dt * 3.6
                     if (progressSpeedKmh.isFinite() && progressSpeedKmh >= 0.0) speed = progressSpeedKmh
                 }
             }
+            val gpsKmh = snapshot.speedMps * 3.6
+            if (gpsKmh >= 3.0 && snapshot.speedConfidence >= 0.35 && speed < 3.0) speed = gpsKmh
         }
-        lastMovementProgress = progressMeters
+        lastMovementProgress = snapshot.distanceAlongRouteMeters
         lastMovementProgressAt = now
         if (speed >= 3.0) {
             if (movingSinceMillis == null) movingSinceMillis = now
@@ -1385,35 +1486,79 @@ class NavigationSessionManager @Inject constructor(
         return speed
     }
 
-    private suspend fun processProgress(progress: RouteProgress, fix: LocationFix?, simulated: Boolean) {
+    private suspend fun processSnapshot(snapshotInput: NavigationSnapshot, fix: LocationFix?, simulated: Boolean) {
+        val pipeline = navigationPipeline ?: return
         val analysis = activeAnalysis ?: return
         val route = activeRoute ?: return
+        val progress = pipeline.lastProgress ?: return
         val now = container.time.nowMillis()
-        val vehicleBearing = fix?.bearingDegrees?.takeIf { it.isFinite() }
-            ?: runCatching { Polyline.headingAt(route.geometry, progress.progressMeters) }.getOrNull()
-        _ui.update { it.copy(progress = progress, vehicleBearingDegrees = vehicleBearing) }
-        container.currentProgressMeters = progress.progressMeters
+        var snapshot = snapshotInput
 
-        if (progress.offRoute && tracker?.shouldRecalculate() == true && !recalculating && now - lastRecalcAttemptAt > 8_000L) {
-            lastRecalcAttemptAt = now
-            recalculating = true
-            recalcJob?.cancel()
-            recalcJob = scope.launch { recalculateRoute(progress) }
+        // Returned to the old route while a recalculation is in flight: cancel the transaction and
+        // recover instead of letting a stale asynchronous route replace the current route.
+        if (snapshot.state == NavigationState.REROUTING && progress.status == MatchStatus.ON_ROUTE && snapshot.routeMatchConfidence >= 0.45) {
+            recalcJob?.cancel(); recalcJob = null
+            rerouteToken = null
+            recalculating = false
+            snapshot = pipeline.recoverToRoute(if (simulated && snapshot.gpsTimestampMillis > 0L) snapshot.gpsTimestampMillis else now)
+            container.copilotEngine.onNavigationStateChanged(
+                snapshot.sessionId, snapshot.routeGeneration, snapshot.state, now, snapshot.distanceAlongRouteMeters,
+            )
         }
 
-        // Feed the announcement scheduler. Spoken guidance is strictly gated on real movement so
-        // a parked vehicle stays silent and no announcements are marked delivered while stopped.
-        val telemetry = container.telemetry
-        val speedState = telemetry.speedState.value
-        val activeSpeed = speedState.activeSpeedKmh?.takeIf { it.isFinite() && it >= 0.0 }
-        val speedKmh = activeSpeed ?: fix?.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)
-        val effectiveSpeedKmh = updateMovementState(now, speedKmh, progress.progressMeters)
+        // Off-route confirmation: invalidate old guidance, begin a controlled rerouting transaction.
+        if (snapshot.state == NavigationState.OFF_ROUTE && pipeline.shouldRecalculate && !recalculating && now - lastRecalcAttemptAt >= 8_000L) {
+            val token = routeAuthority.beginReroute()
+            if (token != null) {
+                lastRecalcAttemptAt = now
+                recalculating = true
+                rerouteToken = token
+                snapshot = pipeline.beginRerouting(now)
+                val cancelled = container.copilotEngine.onNavigationStateChanged(
+                    snapshot.sessionId, snapshot.routeGeneration, snapshot.state, now, snapshot.distanceAlongRouteMeters,
+                )
+                if (cancelled.isNotEmpty() || container.copilotEngine.isSpeaking) {
+                    container.speechSynthesizer.stop()
+                }
+                recalcJob?.cancel()
+                recalcJob = scope.launch { recalculateRoute(progress, token, snapshot) }
+            }
+        }
+
+        val speedState = container.telemetry.speedState.value
+        val obdSpeed = speedState.activeSpeedKmh?.takeIf {
+            it.isFinite() && it >= 0.0 && speedState.activeSource != SpeedSource.NONE && speedState.activeSource != SpeedSource.GPS
+        }
+        val gpsSpeedKmh = snapshot.speedMps * 3.6
+        val chosenSpeedKmh = when {
+            obdSpeed != null && (obdSpeed >= 0.5 || snapshot.speedConfidence < 0.35) -> obdSpeed
+            snapshot.speedMps > 0.0 -> gpsSpeedKmh
+            else -> obdSpeed ?: gpsSpeedKmh
+        }
+        val effectiveSpeedKmh = updateMovementState(now, chosenSpeedKmh, snapshot)
         val speedMps = effectiveSpeedKmh / 3.6
+        val routeValid = snapshot.state in setOf(NavigationState.NAVIGATING, NavigationState.RECOVERING, NavigationState.GPS_DEGRADED) &&
+            !snapshot.deadReckoned && !snapshot.arrived
+        val copilotTimestamp = if (simulated && snapshot.gpsTimestampMillis > 0L) snapshot.gpsTimestampMillis else now
+        container.navigationClockMillis = copilotTimestamp
         val newRequests = container.copilotEngine.onVehicleState(
             com.roadcopilot.copilot.CopilotVehicleState(
-                timestampMillis = now, progressMeters = progress.progressMeters, speedMps = speedMps,
-                speedSourceLabel = speedState.activeSource.name, gpsAccuracyMeters = fix?.accuracyMeters,
+                timestampMillis = copilotTimestamp,
+                progressMeters = snapshot.distanceAlongRouteMeters,
+                speedMps = speedMps,
+                speedSourceLabel = speedState.activeSource.name,
+                gpsAccuracyMeters = snapshot.gpsAccuracyMeters,
                 isMoving = vehicleMoving,
+                sessionId = snapshot.sessionId,
+                routeGeneration = snapshot.routeGeneration,
+                navigationState = snapshot.state,
+                gpsConfidence = snapshot.gpsConfidence,
+                routeMatchConfidence = snapshot.routeMatchConfidence,
+                snapshotVersion = snapshot.version,
+                nextManeuverStepIndex = snapshot.nextManeuver?.stepIndex,
+                nextManeuverDistanceMeters = snapshot.distanceToNextManeuverMeters,
+                nextManeuverLifecycle = snapshot.nextManeuver?.lifecycle,
+                routeValid = routeValid,
             ),
         )
         val recorder = tripRecorder
@@ -1428,20 +1573,57 @@ class NavigationSessionManager @Inject constructor(
         evaluateGearAndTrip(progress, fix, now)
         evaluateIntelligence(progress, fix, now, simulated)
 
-        // Arrival handling: allow queued final utterances to finish, then end the session.
-        if (progress.arrived && !arrivalHandled) {
+        val copilotSnapshot = container.copilotEngine.snapshot.value
+        container.latestNavigationSnapshot = snapshot
+        container.currentProgressMeters = snapshot.distanceAlongRouteMeters
+        val vehicleBearing = snapshot.filteredHeadingDegrees ?: snapshot.headingDegrees
+            ?: runCatching { Polyline.headingAt(route.geometry, snapshot.distanceAlongRouteMeters) }.getOrNull()
+        val guidanceSuppressed = snapshot.state in setOf(
+            NavigationState.OFF_ROUTE, NavigationState.REROUTING, NavigationState.STOPPED,
+            NavigationState.IDLE, NavigationState.WAITING_FOR_GPS,
+        ) || snapshot.deadReckoned || snapshot.routeMatchConfidence < 0.35
+        _ui.update {
+            it.copy(
+                progress = progress.copy(
+                    progressMeters = snapshot.distanceAlongRouteMeters,
+                    distanceRemainingMeters = snapshot.remainingRouteDistanceMeters,
+                    status = if (snapshot.state == NavigationState.OFF_ROUTE) MatchStatus.OFF_ROUTE else progress.status,
+                    confidence = snapshot.routeMatchConfidence,
+                    lateralMeters = snapshot.lateralDistanceMeters ?: 0.0,
+                    matchedPoint = snapshot.matchedPosition,
+                    matchedSegmentIndex = snapshot.matchedSegmentIndex,
+                    gpsConfidence = snapshot.gpsConfidence,
+                    speedMps = snapshot.speedMps,
+                    headingDegrees = snapshot.headingDegrees,
+                    nextManeuver = if (guidanceSuppressed) null else progress.nextManeuver,
+                    distanceToNextManeuverMeters = if (guidanceSuppressed) null else progress.distanceToNextManeuverMeters,
+                ),
+                snapshot = copilotSnapshot,
+                routeGeneration = snapshot.routeGeneration,
+                vehicleBearingDegrees = vehicleBearing,
+                gpsPosition = snapshot.rawPosition ?: it.gpsPosition,
+                gpsBearingDegrees = snapshot.filteredHeadingDegrees ?: snapshot.headingDegrees ?: it.gpsBearingDegrees,
+                gpsSpeedKmh = if (snapshot.gpsTimestampMillis > 0L) snapshot.speedMps * 3.6 else it.gpsSpeedKmh,
+            )
+        }
+
+        // Arrival handling: allow the final utterance to finish (queued or already speaking), then stop.
+        if ((snapshot.arrived || progress.arrived) && !arrivalHandled) {
             arrivalHandled = true
             _ui.update { it.copy(notice = "Chegou ao destino.") }
             finishingJob?.cancel()
             finishingJob = scope.launch {
-                val deadline = container.time.nowMillis() + 7_000L
-                while (container.copilotEngine.queue.size() > 0 && container.time.nowMillis() < deadline) delay(150)
-                delay(400)
+                val deadline = container.time.nowMillis() + 8_000L
+                while ((container.copilotEngine.queue.size() > 0 || container.copilotEngine.isSpeaking) &&
+                    container.time.nowMillis() < deadline
+                ) {
+                    delay(150)
+                }
                 stopNavigationInternal(arrived = true)
             }
         }
-        updateCarBridge(progress)
-        updateServiceNotification(progress)
+        updateCarBridge(snapshot, progress, copilotSnapshot)
+        updateServiceNotification(snapshot)
     }
 
     private suspend fun onProfileChanged(profile: DrivingProfile) {
@@ -1772,64 +1954,125 @@ class NavigationSessionManager @Inject constructor(
         }
     }
 
-    private suspend fun recalculateRoute(previous: RouteProgress) {
+    private data class RerouteOutcome(val route: Route, val offlineUsed: Boolean, val notice: String?)
+
+    private fun validateRouteForRecalculation(route: Route, origin: GeoPoint, destination: GeoPoint) {
+        require(route.geometry.size >= 2) { "Geometria de rota vazia." }
+        val length = Polyline.lengthMeters(route.geometry)
+        require(length.isFinite() && length > 0.5) { "Rota sem distância utilizável." }
+        require(route.durationSeconds.isFinite() && route.durationSeconds >= 0.0) { "Duração de rota inválida." }
+        val startDistance = GeoMath.haversineMeters(route.geometry.first(), origin)
+        require(startDistance <= 800.0) { "A rota recalculada não começa junto à posição atual." }
+        val endDistance = GeoMath.haversineMeters(route.geometry.last(), destination)
+        require(endDistance <= 800.0) { "A rota recalculada não termina no destino." }
+    }
+
+    private suspend fun recalculateRoute(
+        previous: RouteProgress,
+        token: SessionRouteAuthority.ResultToken,
+        snapshot: NavigationSnapshot,
+    ) {
+        var trail: Route? = null
         try {
-            if (!_ui.value.active || ending) return
+            if (!_ui.value.active || ending || !routeAuthority.isCurrent(token)) return
             val settings = container.settingsRepository.current()
-            val origin = lastFix?.point ?: Polyline.pointAt(activeRoute?.geometry ?: return, previous.progressMeters)
+            val origin = snapshot.rawPosition ?: snapshot.filteredPosition ?: lastFix?.point
+                ?: Polyline.pointAt(activeRoute?.geometry ?: return, previous.progressMeters)
             val dest = destinationPoint ?: return
-            val trail = activeGpxTrail
-            val route: Route
-            val offlineUsed: Boolean
-            val notice: String?
-            if (trail != null) {
-                val joined = buildGpxJoinRoute(
-                    trail, origin, settings, allowSnapshotCorridor = true, corridorOverride = null,
-                    language = container.activePolicy.language,
-                )
-                route = joined.first
-                offlineUsed = joined.second
-                notice = joined.third
-            } else {
-                val (response, usedOffline, rawNotice) = calculateRoutes(
-                    origin, dest, settings, allowSnapshotCorridor = true,
-                    profileOverride = activeRoute?.profile?.takeIf { it == RoutingProfile.FOOT },
-                )
-                route = response.primary
-                offlineUsed = usedOffline
-                notice = rawNotice
-            }
-            val newRouteId = "route-" + container.time.nowMillis()
-            destinationPoint = dest
+            trail = activeGpxTrail
             val fallbackCorridor = activeCorridor
-            val (analysis, request) = analyzeRoute(route, newRouteId, fallbackCorridor = fallbackCorridor)
-            if (request.corridor != null && request.corridor !== fallbackCorridor) {
-                activeCorridor = request.corridor
-                activeCorridorGraph = null
-            }
-            persistRouteAndAnalysis(route, newRouteId, destinationName ?: "Destino", request, analysis)
-            activeRoute = route; activeAnalysis = analysis; activeRouteId = newRouteId
-            tracker = RouteTracker(newRouteId, route.geometry, route.steps)
-            generation += 1
-            val cancelled = container.copilotEngine.onRoute(analysis, generation)
-            container.gearAdvisor.reset()
-            arrivalHandled = false
-            previousObservedGear = null
-            announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
-            val defaultNotice = if (trail != null) "Rota recalculada até ao trilho GPX." else "Rota recalculada."
-            _ui.update {
-                it.copy(
-                    route = route, analysis = analysis, routeGeneration = generation, currentRouteId = newRouteId,
-                    plannedRoutes = listOf(route), notice = notice ?: defaultNotice,
-                    offlineRouteUsed = offlineUsed, routeRanking = null,
-                    origin = origin, originName = "Posição atual", destination = dest,
-                    nearbyRoads = nearbyRoadsFrom(request.corridor),
+            val trailRoute = trail
+            val chosen = withTimeoutOrNull(25_000L) {
+                if (trailRoute != null) {
+                    val joined = buildGpxJoinRoute(
+                        trailRoute, origin, settings, allowSnapshotCorridor = true, corridorOverride = fallbackCorridor,
+                        language = container.activePolicy.language,
+                    )
+                    RerouteOutcome(joined.first, joined.second, joined.third)
+                } else {
+                    val (response, usedOffline, rawNotice) = calculateRoutes(
+                        origin, dest, settings, allowSnapshotCorridor = true, corridorOverride = fallbackCorridor,
+                        profileOverride = activeRoute?.profile?.takeIf { it == RoutingProfile.FOOT },
+                    )
+                    RerouteOutcome(response.primary, usedOffline, rawNotice)
+                }
+            } ?: throw IllegalStateException("Tempo limite ao recalcular a rota.")
+            val newRoute = normalizeRoute(chosen.route)
+            validateRouteForRecalculation(newRoute, origin, dest)
+            val newRouteId = "route-" + container.time.nowMillis()
+            val analyzed = withTimeoutOrNull(35_000L) {
+                analyzeRoute(newRoute, newRouteId, fallbackCorridor = fallbackCorridor)
+            } ?: throw IllegalStateException("Tempo limite ao analisar a nova rota.")
+            val (analysis, request) = analyzed
+            sessionMutex.withLock {
+                if (!_ui.value.active || ending) return@withLock
+                if (!routeAuthority.isCurrent(token)) {
+                    Log.w("RoadCopilot", "Discarding obsolete reroute result for ${token.sessionId}/${token.routeGeneration}")
+                    return@withLock
+                }
+                val currentPipeline = navigationPipeline
+                if (currentPipeline == null || currentPipeline.state != NavigationState.REROUTING) return@withLock
+                val newGeneration = routeAuthority.installRoute(newRouteId)
+                generation = newGeneration
+                destinationPoint = dest
+                persistRouteAndAnalysis(newRoute, newRouteId, destinationName ?: "Destino", request, analysis)
+                if (request.corridor != null && request.corridor !== fallbackCorridor) {
+                    activeCorridor = request.corridor
+                    activeCorridorGraph = null
+                }
+                activeRoute = newRoute; activeAnalysis = analysis; activeRouteId = newRouteId
+                val latest = currentPipeline.currentSnapshot
+                val currentPoint = latest?.filteredPosition ?: latest?.rawPosition ?: origin
+                val initialProgress = GpxJoinPlanner.onRoute(newRoute.geometry, currentPoint, 120.0)?.alongMeters ?: 0.0
+                val newPipeline = NavigationPipeline(
+                    sessionId = sessionId, routeGeneration = newGeneration, routeId = newRouteId,
+                    geometry = newRoute.geometry, steps = newRoute.steps, events = mapRouteEvents(analysis),
+                    initialProgressMeters = initialProgress, initialState = NavigationState.RECOVERING,
+                    roadAlternatives = buildRoadAlternatives(request.corridor ?: fallbackCorridor, analysis),
                 )
+                navigationPipeline = newPipeline
+                rerouteToken = null
+                recalculating = false
+                if (container.copilotEngine.isSpeaking) container.speechSynthesizer.stop()
+                container.copilotEngine.onRoute(analysis, newGeneration, sessionId)
+                container.gearAdvisor.reset()
+                arrivalHandled = false
+                lastAlertHazardId = null
+                previousObservedGear = null
+                announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
+                val defaultNotice = if (trail != null) "Rota recalculada até ao trilho GPX." else "Rota recalculada."
+                container.latestNavigationSnapshot = newPipeline.currentSnapshot
+                _ui.update {
+                    it.copy(
+                        route = newRoute, analysis = analysis, routeGeneration = newGeneration, currentRouteId = newRouteId,
+                        plannedRoutes = listOf(newRoute), progress = null, notice = chosen.notice ?: defaultNotice,
+                        snapshot = container.copilotEngine.snapshot.value,
+                        offlineRouteUsed = chosen.offlineUsed, routeRanking = null,
+                        origin = origin, originName = "Posição atual", destination = dest,
+                        nearbyRoads = nearbyRoadsFrom(request.corridor),
+                    )
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _ui.update { it.copy(notice = "Não foi possível recalcular a rota: ${e.message ?: "erro de rede"}") }
+            sessionMutex.withLock {
+                if (routeAuthority.isCurrent(token)) {
+                    val current = navigationPipeline
+                    if (current?.state == NavigationState.REROUTING) {
+                        val failed = current.failRerouting(container.time.nowMillis())
+                        container.latestNavigationSnapshot = failed
+                    }
+                    _ui.update { it.copy(notice = "Não foi possível recalcular a rota: ${e.message ?: "erro de rede"}") }
+                }
+            }
         } finally {
-            recalculating = false
+            sessionMutex.withLock {
+                if (rerouteToken === token) {
+                    rerouteToken = null
+                    recalculating = false
+                }
+            }
         }
     }
 
@@ -1838,15 +2081,19 @@ class NavigationSessionManager @Inject constructor(
         scope.launch { stopNavigationInternal(arrived = false) }
     }
 
-    private suspend fun stopNavigationInternal(arrived: Boolean) {
-        if (ending && !_ui.value.active) return
+    private suspend fun stopNavigationInternal(arrived: Boolean) = sessionMutex.withLock {
+        if (ending && !_ui.value.active) return@withLock
         ending = true
         vehicleMoving = false
         movingSinceMillis = null
         stationarySinceMillis = null
         lastMovementProgressAt = 0L
+        lastFixReceivedAtMillis = 0L
         container.navigationActive = false
         container.vehicleMoving = false
+        routeAuthority.endSession()
+        rerouteToken = null
+        navigationPipeline?.stop(container.time.nowMillis())
         // When called from the arrival finishing coroutine itself, do not cancel our own job:
         // cancellation would abort the suspend persistence of the trip, replay and learning data.
         if (!arrived) finishingJob?.cancel()
@@ -1856,6 +2103,7 @@ class NavigationSessionManager @Inject constructor(
         gpsLostJob?.cancel(); gpsLostJob = null
         recalcJob?.cancel(); recalcJob = null
         recalculating = false
+        lastRecalcAttemptAt = 0L
         weatherJob?.cancel(); weatherJob = null
         val recorder = tripRecorder
         val currentTrip = tripId
@@ -1901,17 +2149,22 @@ class NavigationSessionManager @Inject constructor(
         announcedIntelligenceKeys.clear(); announcedEnvironmentalKeys.clear(); lastEnvAnnounceAtByType.clear()
         container.intelligence.resetLive()
         tripRecorder = null; tripId = null; container.currentTripId = null
-        if (!arrived) {
-            container.copilotEngine.queue.clear()
-            container.speechSynthesizer.stop()
-        }
+        // Terminate speech and the copilot queue deterministically in every termination path.
+        container.copilotEngine.queue.clear()
+        container.copilotEngine.invalidateRouteGuidance("navigation_stopped", container.time.nowMillis(), 0.0, NavigationState.STOPPED)
+        container.speechSynthesizer.stop()
         container.copilotEngine.reset()
         container.gearAdvisor.reset(); container.setGearResult(null)
-        tracker = null; activeRoute = null; activeAnalysis = null; activeRouteId = null
+        navigationPipeline = null
+        sessionId = ""
+        activeRoute = null; activeAnalysis = null; activeRouteId = null
         activeCorridor = null; activeCorridorGraph = null
         activeGpxTrail = null; plannedGpxTrail = null
         destinationName = null; destinationPoint = null
+        lastFix = null; lastFixTimestamp = 0L
+        container.latestNavigationSnapshot = null
         container.currentProgressMeters = 0.0
+        container.navigationClockMillis = 0L
         NavigationService.stop(context)
         CarNavigationBridge.update(CarNavigationState(active = false))
         _ui.value = NavigationUiState(profileName = container.profileEngine.active.value.name, profileType = container.profileEngine.active.value.profileType.name)
@@ -1938,7 +2191,9 @@ class NavigationSessionManager @Inject constructor(
     fun currentPoint(): GeoPoint? =
         lastFix?.point ?: activeAnalysis?.let { analysis -> runCatching { analysis.pointAt(_ui.value.progress?.progressMeters ?: 0.0) }.getOrNull() }
             ?: activeRoute?.geometry?.firstOrNull()
-            ?: runCatching { container.locationProvider.lastKnownFix()?.point }.getOrNull()
+            ?: runCatching {
+                container.locationProvider.lastKnownFix(maxAgeMillis = 30_000L, nowMillis = container.time.nowMillis())?.point
+            }.getOrNull()
 
     fun updateSimulatedSpeed(kmh: Double) {
         val clamped = kmh.coerceIn(0.0, 200.0)
@@ -1951,107 +2206,50 @@ class NavigationSessionManager @Inject constructor(
         container.simulatorDropout = dropout
     }
 
-    private fun updateCarBridge(progress: RouteProgress?) {
+    private fun updateCarBridge(
+        snapshot: NavigationSnapshot?,
+        progress: RouteProgress?,
+        copilotSnapshot: com.roadcopilot.copilot.CopilotSnapshot? = null,
+    ) {
         val route = activeRoute
         val analysis = activeAnalysis
-        if (route == null || analysis == null || progress == null) {
+        if (route == null || analysis == null || snapshot == null) {
             CarNavigationBridge.update(CarNavigationState(active = false))
             return
         }
         val state = _ui.value
-        val snapshot = state.snapshot
-        val telemetry = container.telemetry
-        val speedState = telemetry.speedState.value
-        val now = container.time.nowMillis()
-        val total = route.distanceMeters.coerceAtLeast(1.0)
-        val remaining = progress.distanceRemainingMeters
-        val remainingTime = route.durationSeconds * (remaining / total).coerceIn(0.0, 1.0)
-        val simplified = Polyline.simplifyToMaxPoints(route.geometry, 160)
-        val curveUi = snapshot.nextCurve
-        val hazardUi = snapshot.nextHazard
-        val nextCurveOffset = curveUi?.let { c -> analysis.curves.firstOrNull { it.id == c.curveId }?.entryOffsetMeters }
-        val nextHazardOffset = hazardUi?.let { h -> analysis.hazards.firstOrNull { it.id == h.hazardId }?.startOffsetMeters }
-        val curveText = curveUi?.let { c ->
-            val word = com.roadcopilot.design.curveCategoryLabel(c.category, true).lowercase(Locale.ROOT)
-            val dir = if (c.direction == com.roadcopilot.curve.CurveDirection.RIGHT) "direita" else "esquerda"
-            val dist = if (c.insideCurve) "agora" else "${c.distanceToEntryMeters.roundToInt()} m"
-            "Curva $word à $dir em $dist"
-        }
-        val hazardText = hazardUi?.let { h ->
-            val phrase = hazardPhrasePt(h.type, h.explicitlyMapped)
-            "${phrase.replaceFirstChar { it.uppercase() }} a ${h.distanceMeters.roundToInt()} m"
-        }
-        // In-context alert for newly approaching high-severity hazards.
-        var alertId = state.snapshot.routeGeneration
-        var alertTitle: String? = null
-        var alertText: String? = null
-        if (hazardUi != null && hazardUi.distanceMeters <= 450.0 && (hazardUi.severity == "HIGH" || hazardUi.severity == "CRITICAL") && hazardUi.hazardId != lastAlertHazardId) {
-            lastAlertHazardId = hazardUi.hazardId
-            alertId = hazardUi.hazardId.hashCode().toLong()
-            alertTitle = "Perigo na estrada"
-            alertText = hazardText
-        } else {
-            alertId = state.snapshot.routeGeneration * 1_000L + 1
-        }
-        CarNavigationBridge.update(
-            CarNavigationState(
-                active = state.active, destinationName = state.destinationName, instruction = progress.nextManeuver?.instruction ?: "Siga em frente",
-                distanceToManeuverMeters = progress.distanceToNextManeuverMeters, remainingDistanceMeters = remaining,
-                remainingDurationSeconds = remainingTime, etaMillis = now + (remainingTime * 1000).toLong(),
-                speedKmh = speedState.activeSpeedKmh, speedLimitKmh = analysis.speedLimitAt(progress.progressMeters),
-                speedSourceLabel = when (speedState.activeSource) { SpeedSource.OBD -> "OBD"; SpeedSource.GPS -> "GPS"; else -> "sem velocidade" },
-                nextCurveText = curveText, nextCurveFraction = nextCurveOffset?.let { (it / total).toFloat().coerceIn(0f, 1f) },
-                nextHazardText = hazardText, nextHazardFraction = nextHazardOffset?.let { (it / total).toFloat().coerceIn(0f, 1f) },
-                routeGeometry = simplified.map { CarGeoPoint(it.latitude, it.longitude) }, routeDistanceMeters = total,
-                progressMeters = progress.progressMeters, currentRoadName = progress.currentRoadName,
-                profileName = state.profileName, alertId = alertId, alertTitle = alertTitle, alertText = alertText,
+        val speedState = container.telemetry.speedState.value
+        val mapping = CarNavigationStateMapper.map(
+            AutoNavigationInputs(
+                snapshot = snapshot, progress = progress, analysis = analysis, route = route,
+                copilotSnapshot = copilotSnapshot, destinationName = state.destinationName,
+                profileName = state.profileName, active = state.active,
+                speedKmh = speedState.activeSpeedKmh?.takeIf { it.isFinite() } ?: (snapshot.speedMps * 3.6),
+                speedSourceLabel = when (speedState.activeSource) {
+                    SpeedSource.OBD -> "OBD"; SpeedSource.GPS -> "GPS"; else -> "sem velocidade"
+                },
+                nowMillis = container.time.nowMillis(), previousAlertHazardId = lastAlertHazardId,
             ),
         )
+        lastAlertHazardId = mapping.alertHazardId
+        CarNavigationBridge.update(mapping.state)
     }
 
-    private fun hazardPhrasePt(type: HazardType, explicit: Boolean): String = when (type) {
-        HazardType.NARROW_BRIDGE -> "ponte estreita"
-        HazardType.NARROW_ROAD -> "estrada estreita"
-        HazardType.RAILWAY_CROSSING -> "passagem de nível"
-        HazardType.STEEP_DESCENT -> "descida acentuada"
-        HazardType.STEEP_CLIMB -> "subida acentuada"
-        HazardType.HAIRPIN -> "curva em gancho"
-        HazardType.SHARP_BEND -> "curva apertada"
-        HazardType.DESCENT_BEFORE_SHARP_CURVE -> "descida antes de curva apertada"
-        HazardType.ANIMAL_CROSSING -> if (explicit) "zona com passagem de animais" else "possível passagem de animais"
-        HazardType.FALLING_ROCKS -> "zona com risco de queda de pedras"
-        HazardType.LANDSLIDE -> "zona com risco de deslizamento"
-        HazardType.TUNNEL -> "túnel"
-        HazardType.FORD -> "vau"
-        HazardType.ROADWORKS -> "zona de obras"
-        HazardType.GRAVEL_ROAD -> "piso de gravilha"
-        HazardType.UNPAVED_ROAD -> "piso não pavimentado"
-        HazardType.POOR_SURFACE -> "piso em mau estado"
-        HazardType.SPEED_BUMP -> "lombada"
-        HazardType.PEDESTRIAN_CROSSING -> "passagem de peões"
-        HazardType.ROUNDABOUT -> "rotunda"
-        HazardType.JUNCTION -> "cruzamento"
-        HazardType.CONSECUTIVE_BENDS -> "curvas consecutivas"
-        HazardType.MOUNTAIN_ROAD -> "estrada de montanha"
-        HazardType.WINDING_ROAD -> "troço sinuoso"
-        HazardType.CLIFF -> "zona de falésia"
-        HazardType.FLOOD_PRONE_CROSSING -> "passagem sujeita a inundação"
-        HazardType.SINGLE_LANE_ROAD -> "estrada de faixa única"
-        HazardType.MUD_ROAD -> "piso de lama"
-        HazardType.SAND_ROAD -> "piso de areia"
-        HazardType.COBBLESTONE_ROAD -> "piso de calçada"
-        HazardType.DANGEROUS_SECTION -> "troço perigoso"
-        else -> "perigo na via"
-    }
-
-    private fun updateServiceNotification(progress: RouteProgress) {
+    private fun updateServiceNotification(snapshot: NavigationSnapshot) {
         val now = container.time.nowMillis()
         if (now - lastNewsletterServiceUpdate < 2_000L) return
         lastNewsletterServiceUpdate = now
-        val text = progress.nextManeuver?.let { m ->
-            val dist = progress.distanceToNextManeuverMeters?.let { d -> if (d >= 1000) String.format(Locale.US, "%.1f km", d / 1000) else "${d.roundToInt()} m" } ?: ""
-            "Em $dist: ${m.instruction}"
-        } ?: "A navegar para ${destinationName ?: "destino"}"
+        val maneuver = snapshot.nextManeuver
+        val text = when {
+            snapshot.state == NavigationState.OFF_ROUTE || snapshot.state == NavigationState.REROUTING ->
+                "Fora da rota — a recalcular"
+            maneuver != null -> {
+                val d = snapshot.distanceToNextManeuverMeters ?: 0.0
+                val dist = if (d >= 1000) String.format(Locale.US, "%.1f km", d / 1000) else "${d.roundToInt()} m"
+                "Em $dist: ${maneuver.instruction}"
+            }
+            else -> "A navegar para ${destinationName ?: "destino"}"
+        }
         NavigationService.update(context, "Road Copilot — ${destinationName ?: "Navegação"}", text)
     }
 }

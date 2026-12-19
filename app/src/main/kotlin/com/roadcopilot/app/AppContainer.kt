@@ -5,9 +5,16 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import com.roadcopilot.audio.AudioFocusManager
 import com.roadcopilot.copilot.AnnouncementCategory
 import com.roadcopilot.copilot.AnnouncementPriority
+import com.roadcopilot.copilot.AnnouncementScheduler
 import com.roadcopilot.copilot.AnnouncementStage
 import com.roadcopilot.copilot.CopilotEngine
+import com.roadcopilot.copilot.PlaybackContext
+import com.roadcopilot.copilot.SpeechOutput
+import com.roadcopilot.copilot.SpeechPlaybackController
 import com.roadcopilot.copilot.SpeechRequest
+import com.roadcopilot.copilot.SpeechRequestValidator
+import com.roadcopilot.copilot.SpeechValidationContext
+import com.roadcopilot.copilot.TtsPlaybackResult
 import com.roadcopilot.copilot.isRouteGuidanceSpeech
 import com.roadcopilot.database.ObdConnectionEventEntity
 import com.roadcopilot.database.RoadCopilotDatabase
@@ -187,6 +194,26 @@ class AppContainer @Inject constructor(
     @Volatile var activeVehicleId: String = "default"
     @Volatile var currentTripId: String? = null
     @Volatile var currentProgressMeters: Double = 0.0
+    /** Latest immutable authoritative navigation snapshot; single source for speech validation. */
+    @Volatile var latestNavigationSnapshot: com.roadcopilot.navigation.NavigationSnapshot? = null
+    /** Clock of the active navigation domain (real time or deterministic simulation time). */
+    @Volatile var navigationClockMillis: Long = 0L
+    private val announcementScheduler = AnnouncementScheduler()
+    private val playbackController: SpeechPlaybackController by lazy {
+        SpeechPlaybackController(
+            engine = copilotEngine,
+            scheduler = announcementScheduler,
+            output = object : SpeechOutput {
+                override suspend fun speak(request: SpeechRequest): TtsPlaybackResult = when (val result = speechSynthesizer.speak(request)) {
+                    is SpeakResult.Completed -> TtsPlaybackResult.Completed
+                    is SpeakResult.Interrupted -> TtsPlaybackResult.Interrupted
+                    is SpeakResult.Failed -> TtsPlaybackResult.Failed(result.reason)
+                }
+                override fun stop() { speechSynthesizer.stop() }
+            },
+            clock = { time.nowMillis() },
+        )
+    }
     /** True while a navigation session is running; TTS never speaks outside an active route. */
     @Volatile var navigationActive: Boolean = false
     /** True only while the vehicle is actually moving; TTS pauses automatically when stopped. */
@@ -556,90 +583,57 @@ class AppContainer @Inject constructor(
 
     // ------------------------------------------------------------------ speech output loop
 
+    private fun navigationNow(): Long = navigationClockMillis.takeIf { it > 0L } ?: time.nowMillis()
+
     private fun startSpeakerLoop() {
         if (speakerJob?.isActive == true) return
         speakerJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
+                val snapshot = latestNavigationSnapshot
                 // Voice guidance only runs during active navigation and only while the vehicle is
                 // actually moving. At standstill nothing is dequeued, so no stale backlog builds up.
-                if (!navigationActive || !vehicleMoving) {
-                    delay(120)
+                if (!navigationActive || !vehicleMoving || snapshot == null) {
+                    delay(80)
                     continue
                 }
-                val request = copilotEngine.queue.next()
+                val context = playbackController.validationContext(snapshot, navigationNow())
+                val selection = announcementScheduler.selectNext(copilotEngine.queue, context)
+                selection.pruned.forEach { pruned ->
+                    if (pruned.isRouteGuidanceSpeech()) {
+                        runCatching { db.voiceDao().insert(voiceEntity(pruned, "SKIPPED_INVALID", null)) }
+                    }
+                }
+                val request = selection.request
                 if (request == null) {
-                    delay(70)
+                    delay(60)
                     continue
                 }
                 // Only route guidance (maneuvers, curves, hazards/elevation) and critical safety
                 // alerts are spoken; gear, diagnostic and generic info chatter stays silent.
-                if (!request.isRouteGuidanceSpeech()) continue
-                // Re-check right after dequeue in case the vehicle stopped in between.
-                if (!navigationActive || !vehicleMoving) {
-                    if (!request.isStaleAt(currentProgressMeters)) copilotEngine.queue.enqueue(request)
-                    continue
-                }
-                // Never speak stale guidance after the vehicle has already passed its target.
-                if (request.isStaleAt(currentProgressMeters)) {
-                    runCatching { db.voiceDao().insert(voiceEntity(request, "SKIPPED_STALE", null)) }
+                if (!request.isRouteGuidanceSpeech()) {
                     continue
                 }
                 val settings = runCatching { settingsRepository.current() }.getOrDefault(AppSettings())
-                var status: String
-                var deliveredAt: Long? = null
-                var interruptedByStop = false
-                if (!settings.voiceOutputEnabled) {
-                    status = "SUPPRESSED_VOICE_DISABLED"
-                } else {
-                    copilotEngine.onSpeechStarted()
-                    // Cut the utterance immediately if the vehicle stops or navigation ends.
-                    val stopWatcher = launch {
-                        while (isActive) {
-                            delay(200)
-                            if (!navigationActive || !vehicleMoving) {
-                                speechSynthesizer.stop()
-                                break
-                            }
-                        }
-                    }
-                    try {
-                        var result = speechSynthesizer.speak(request)
-                        // One short retry for transient audio focus or timeout issues, while still moving.
-                        if (result is SpeakResult.Failed && (result.reason == "audio_focus_unavailable" || result.reason == "tts_timeout") &&
-                            navigationActive && vehicleMoving
-                        ) {
-                            delay(500)
-                            result = speechSynthesizer.speak(request)
-                        }
-                        if (result is SpeakResult.Interrupted && navigationActive && !vehicleMoving) {
-                            interruptedByStop = true
-                        }
-                        status = when (result) {
-                            is SpeakResult.Completed -> { deliveredAt = time.nowMillis(); "SPOKEN" }
-                            is SpeakResult.Interrupted -> "INTERRUPTED"
-                            is SpeakResult.Failed -> {
-                                lastVoiceNotice = when {
-                                    result.reason.startsWith("language_unavailable") -> "Voz indisponível para ${request.language} no motor TTS do dispositivo."
-                                    result.reason == "audio_focus_unavailable" -> "Foco de áudio indisponível; aviso não reproduzido."
-                                    else -> "Falha do motor TTS (${result.reason})."
-                                }
-                                "FAILED:${result.reason}"
-                            }
-                        }
-                    } finally {
-                        stopWatcher.cancel()
-                        copilotEngine.onSpeechFinished()
+                val outcome = playbackController.play(request, voiceOutputEnabled = settings.voiceOutputEnabled) {
+                    PlaybackContext(
+                        navigationActive = navigationActive,
+                        vehicleMoving = vehicleMoving,
+                        snapshot = latestNavigationSnapshot,
+                        nowMillis = navigationNow(),
+                    )
+                }
+                outcome.failureReason?.let { reason ->
+                    lastVoiceNotice = when {
+                        reason.startsWith("language_unavailable") -> "Voz indisponível para ${request.language} no motor TTS do dispositivo."
+                        reason == "audio_focus_unavailable" -> "Foco de áudio indisponível; aviso não reproduzido."
+                        else -> "Falha do motor TTS ($reason)."
                     }
                 }
-                // If the vehicle stopped mid-sentence, retry this route guidance when it moves again.
-                if (interruptedByStop && !request.isStaleAt(currentProgressMeters)) {
-                    copilotEngine.queue.enqueue(request)
-                }
-                runCatching { db.voiceDao().insert(voiceEntity(request, status, deliveredAt)) }
+                runCatching { db.voiceDao().insert(voiceEntity(request, outcome.status, outcome.deliveredAtMillis)) }
                 runCatching { onAnnouncementSpoken?.invoke(request) }
-                // Give real navigation guidance breathing room between utterances instead of
-                // draining the queue back-to-back.
-                delay(if (status == "SPOKEN" || status.startsWith("INTERRUPTED")) 800L else 120L)
+                // Short yield between utterances; scheduling is distance/time-driven, not a fixed
+                // queue-draining delay. Urgent mandatory maneuvers are selected first by the scheduler.
+                delay(120L)
             }
         }
     }

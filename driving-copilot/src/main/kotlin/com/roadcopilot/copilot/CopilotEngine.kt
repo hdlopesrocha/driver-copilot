@@ -8,6 +8,7 @@ import com.roadcopilot.geo.GeoPoint
 import com.roadcopilot.hazard.Hazard
 import com.roadcopilot.hazard.HazardSeverity
 import com.roadcopilot.hazard.MappingStatus
+import com.roadcopilot.navigation.NavigationState
 import com.roadcopilot.profile.CopilotPolicy
 import com.roadcopilot.profile.CopilotVerbosity
 import com.roadcopilot.routing.ManeuverType
@@ -36,11 +37,17 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
 
     private var route: com.roadcopilot.road.RouteAnalysis? = null
     private var generation: Long = 0L
+    private var sessionId: String = ""
     private var initialized = false
     @Volatile private var speechActive = false
     @Volatile private var lastMoving = false
     private var nextId = 1L
     private var skippedCurves: Set<String> = emptySet()
+    private val externalHistory = HashMap<String, String>()
+    private val _decisionLog = ArrayList<DecisionRecord>()
+    val decisionLog: List<DecisionRecord> get() = synchronized(_decisionLog) { _decisionLog.toList() }
+
+    val isSpeaking: Boolean get() = speechActive
 
     private val curvesSorted = ArrayList<com.roadcopilot.road.RouteCurve>()
     private val hazardsSorted = ArrayList<Hazard>()
@@ -74,11 +81,25 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
     fun onSpeechFinished() { speechActive = false }
 
     /**
-     * Registers a route analysis under [newGeneration]. Returns utterances cancelled from the queue
-     * because they belonged to the previous route generation.
+     * Registers a route analysis under [newGeneration] and [newSessionId]. Returns utterances
+     * cancelled from the queue because they belonged to a previous route generation or session.
+     * Results from an older generation of the same session are rejected.
      */
-    fun onRoute(analysis: com.roadcopilot.road.RouteAnalysis, newGeneration: Long): List<SpeechRequest> {
-        val cancelled = queue.removeOtherGenerations(newGeneration)
+    fun onRoute(
+        analysis: com.roadcopilot.road.RouteAnalysis,
+        newGeneration: Long,
+        newSessionId: String = sessionId,
+    ): List<SpeechRequest> {
+        if (newSessionId == sessionId && sessionId.isNotEmpty() && newGeneration < generation) {
+            recordDecision(0L, 0.0, null, "REJECTED_STALE_ROUTE", "generation $newGeneration < $generation")
+            return emptyList()
+        }
+        val sessionChanged = newSessionId != sessionId
+        if (newSessionId.isNotEmpty()) sessionId = newSessionId
+        val cancelled = queue.removeIf { request ->
+            (request.routeBound && request.routeGeneration != newGeneration) ||
+                (request.sessionId.isNotEmpty() && sessionId.isNotEmpty() && request.sessionId != sessionId)
+        }
         route = analysis
         generation = newGeneration
         initialized = false
@@ -95,7 +116,14 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         deliveredManeuverKeys.clear(); deliveredCurveIds.clear()
         deferredHazards.clear(); deferredSinceProgress = null; deferredSinceMillis = null
         lastAnnouncementText = null
-        _snapshot.value = CopilotSnapshot(timestampMillis = 0, routeGeneration = generation, progressMeters = 0.0, hasActiveRoute = true)
+        if (sessionChanged) externalHistory.clear()
+        cancelled.forEach { request ->
+            recordDecision(request.createdAtMillis, 0.0, null, "QUEUE_CANCELLED", "route_replaced", request.id, request.category, request.targetId)
+        }
+        _snapshot.value = CopilotSnapshot(
+            timestampMillis = 0, routeGeneration = generation, progressMeters = 0.0, hasActiveRoute = true,
+            sessionId = sessionId,
+        )
         return cancelled
     }
 
@@ -104,6 +132,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         route = null
         initialized = false
         lastMoving = false
+        speechActive = false
         curvesSorted.clear(); hazardsSorted.clear(); sequencesById.clear()
         deliveredStageKeys.clear(); announcedCurves.clear(); announcedSequenceSummaries.clear()
         completedCurves.clear(); completedSequences.clear(); announcedHazards.clear(); repeatedHazards.clear()
@@ -111,7 +140,8 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         deferredHazards.clear(); deferredSinceProgress = null; deferredSinceMillis = null
         skippedCurves = emptySet()
         lastAnnouncementText = null
-        _snapshot.value = CopilotSnapshot(timestampMillis = 0, routeGeneration = generation, progressMeters = 0.0)
+        externalHistory.clear()
+        _snapshot.value = CopilotSnapshot(timestampMillis = 0, routeGeneration = generation, progressMeters = 0.0, sessionId = sessionId)
     }
 
     fun hasAnnouncedCurve(curveId: String): Boolean = curveId in announcedCurves
@@ -120,7 +150,18 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
 
     /** Schedules all announcements that become due at [state]. New requests are added to [queue]. */
     fun onVehicleState(state: CopilotVehicleState): List<SpeechRequest> {
-        val analysis = route ?: return emptyList()
+        val analysis = route ?: run {
+            recordDecision(state.timestampMillis, state.progressMeters, state.navigationState, "SILENT", "NO_ACTIVE_ROUTE")
+            return emptyList()
+        }
+        if (state.sessionId != null && sessionId.isNotEmpty() && state.sessionId != sessionId) {
+            recordDecision(state.timestampMillis, state.progressMeters, state.navigationState, "SILENT", "STALE_SESSION_STATE")
+            return emptyList()
+        }
+        if (state.routeGeneration != null && state.routeGeneration != generation) {
+            recordDecision(state.timestampMillis, state.progressMeters, state.navigationState, "SILENT", "STALE_ROUTE_GENERATION")
+            return emptyList()
+        }
         val progress = state.progressMeters
         val speed = state.speedMps.coerceIn(0.0, 70.0)
         if (!initialized) {
@@ -131,12 +172,39 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         }
         val newly = ArrayList<SpeechRequest>()
         lastMoving = state.isMoving
-        // Prune announcements whose target is already behind the vehicle before/after scheduling.
-        queue.dropObsolete(progress)
+        // Prune announcements whose target is already behind the vehicle or expired in time.
+        val obsolete = queue.dropObsolete(progress)
+        obsolete.forEach { recordDecision(state.timestampMillis, progress, state.navigationState, "QUEUE_CANCELLED", "target_passed", it.id, it.category, it.targetId) }
+        val expired = queue.removeIf { it.isExpiredAt(state.timestampMillis) }
+        expired.forEach { recordDecision(state.timestampMillis, progress, state.navigationState, "QUEUE_CANCELLED", "expired", it.id, it.category, it.targetId) }
+
+        // Navigation state/confidence invalidation: never speak route guidance off-route, while
+        // rerouting or when the authoritative route match is uncertain.
+        val stateInvalid = !state.routeValid || (state.navigationState != null && state.navigationState in setOf(
+            NavigationState.IDLE, NavigationState.INITIALIZING, NavigationState.WAITING_FOR_GPS,
+            NavigationState.OFF_ROUTE, NavigationState.REROUTING, NavigationState.STOPPED,
+        ))
+        val lowConfidence = state.routeMatchConfidence < 0.35 || state.gpsConfidence < 0.25
+        if (stateInvalid || lowConfidence) {
+            val reason = if (stateInvalid) "navigation_state_${state.navigationState ?: "invalid"}" else "low_confidence"
+            val cancelled = queue.removeIf { it.routeBound }
+            cancelled.forEach { recordDecision(state.timestampMillis, progress, state.navigationState, "QUEUE_CANCELLED", reason, it.id, it.category, it.targetId) }
+            val remaining = queue.removeIf {
+                it.category == AnnouncementCategory.NAVIGATION && (
+                    state.routeMatchConfidence < max(0.45, it.requiredConfidence) || state.gpsConfidence < 0.35
+                    )
+            }
+            remaining.forEach { recordDecision(state.timestampMillis, progress, state.navigationState, "QUEUE_CANCELLED", "confidence", it.id, it.category, it.targetId) }
+            updateSnapshot(analysis, state, progress, reason)
+            recordDecision(state.timestampMillis, progress, state.navigationState, "SILENT", reason)
+            return newly
+        }
+
         // A stationary vehicle must stay silent: do not schedule or consume due announcements while
         // stopped, so nothing is marked as delivered before the vehicle actually starts moving.
         if (!state.isMoving) {
-            updateSnapshot(analysis, state, progress)
+            updateSnapshot(analysis, state, progress, "stationary")
+            recordDecision(state.timestampMillis, progress, state.navigationState, "SILENT", "STATIONARY")
             return newly
         }
         // Real-time pacing: while TTS is speaking, do not generate more utterances. Once the current
@@ -147,10 +215,70 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
             scheduleManeuvers(analysis, state, progress, speed, newly)
             if (newly.isEmpty()) scheduleHazards(state, progress, speed, newly)
             if (newly.isEmpty()) scheduleCurves(analysis, state, progress, speed, newly)
+            if (newly.isEmpty()) {
+                recordDecision(state.timestampMillis, progress, state.navigationState, "SILENT", "NO_EVENT_DUE")
+            } else {
+                newly.forEach {
+                    recordDecision(state.timestampMillis, progress, state.navigationState, "SCHEDULED", "${it.category}:${it.stage}", it.id, it.category, it.targetId)
+                }
+            }
+        } else {
+            recordDecision(state.timestampMillis, progress, state.navigationState, "SILENT", "SPEECH_ACTIVE")
         }
-        queue.dropObsolete(progress)
-        updateSnapshot(analysis, state, progress)
+        queue.dropObsolete(progress).forEach {
+            recordDecision(state.timestampMillis, progress, state.navigationState, "QUEUE_CANCELLED", "target_passed", it.id, it.category, it.targetId)
+        }
+        updateSnapshot(analysis, state, progress, if (speechActive) "speech_active" else if (newly.isNotEmpty()) "scheduled" else "no_event_due")
         return newly
+    }
+
+    /** Invalidates route-bound queue entries (rerouting, stop, off-route, confidence degradation). */
+    fun invalidateRouteGuidance(reason: String, timestampMillis: Long = 0L, progressMeters: Double = 0.0, state: NavigationState? = null): List<SpeechRequest> {
+        val cancelled = queue.removeIf { it.routeBound }
+        cancelled.forEach {
+            recordDecision(timestampMillis, progressMeters, state, "QUEUE_CANCELLED", reason, it.id, it.category, it.targetId)
+        }
+        return cancelled
+    }
+
+    /** Reacts to an authoritative navigation state transition. Stale session/generation events are ignored. */
+    fun onNavigationStateChanged(
+        sessionId: String,
+        routeGeneration: Long,
+        state: NavigationState,
+        timestampMillis: Long,
+        progressMeters: Double,
+    ): List<SpeechRequest> {
+        if (sessionId.isNotEmpty() && this.sessionId.isNotEmpty() && sessionId != this.sessionId) return emptyList()
+        if (routeGeneration != generation) return emptyList()
+        if (state in setOf(
+                NavigationState.OFF_ROUTE, NavigationState.REROUTING, NavigationState.STOPPED,
+                NavigationState.IDLE, NavigationState.INITIALIZING, NavigationState.WAITING_FOR_GPS,
+            )
+        ) {
+            return invalidateRouteGuidance("navigation_state_$state", timestampMillis, progressMeters, state)
+        }
+        return emptyList()
+    }
+
+    /**
+     * Re-evaluates an utterance interrupted by stop or preemption instead of blindly retrying it.
+     * Returns true only when it is still valid and was placed back in the queue.
+     */
+    fun reconsiderInterrupted(request: SpeechRequest, context: SpeechValidationContext): Boolean {
+        val validation = SpeechRequestValidator.validate(request, context)
+        if (!validation.valid) {
+            recordDecision(context.nowMillis, context.progressMeters, context.navigationState, "INTERRUPTED_DROPPED", validation.reason, request.id, request.category, request.targetId)
+            return false
+        }
+        if (queue.pendingForTest().any { it.dedupeKey == request.dedupeKey }) return false
+        val requeued = queue.enqueue(request)
+        recordDecision(
+            context.nowMillis, context.progressMeters, context.navigationState,
+            if (requeued) "INTERRUPTED_REQUEUED" else "INTERRUPTED_DROPPED", if (requeued) "still_relevant" else "duplicate",
+            request.id, request.category, request.targetId,
+        )
+        return requeued
     }
 
     // ------------------------------------------------------------------ curves
@@ -225,7 +353,8 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
                         emit(
                             category = AnnouncementCategory.CURVE, priority = curvePriority(curve.category),
                             stage = AnnouncementStage.COMPLETION, targetType = SpeechTargetType.SEQUENCE, targetId = sequence.id,
-                            curveId = null, hazardId = null, targetStart = sequence.endOffsetMeters, distance = 0.0,
+                            curveId = null, hazardId = null, targetStart = sequence.endOffsetMeters, targetEnd = sequence.endOffsetMeters,
+                            distance = 0.0,
                             text = CopilotMessages.curveCompletionText(policy, sequenceEnd = true),
                             mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
                         )
@@ -238,7 +367,8 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
                 emit(
                     category = AnnouncementCategory.CURVE, priority = curvePriority(curve.category),
                     stage = AnnouncementStage.COMPLETION, targetType = SpeechTargetType.CURVE, targetId = curve.id,
-                    curveId = curve.id, hazardId = null, targetStart = curve.endOffsetMeters, distance = 0.0,
+                    curveId = curve.id, hazardId = null, targetStart = curve.endOffsetMeters, targetEnd = curve.endOffsetMeters,
+                    distance = 0.0,
                     text = CopilotMessages.curveCompletionText(policy, sequenceEnd = false),
                     mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
                 )
@@ -276,7 +406,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         emit(
             category = AnnouncementCategory.CURVE, priority = priority, stage = AnnouncementStage.SEQUENCE_SUMMARY,
             targetType = SpeechTargetType.SEQUENCE, targetId = sequence.id, curveId = null, hazardId = null,
-            targetStart = sequence.startOffsetMeters, distance = d,
+            targetStart = sequence.startOffsetMeters, targetEnd = sequence.endOffsetMeters, distance = d,
             text = CopilotMessages.sequenceSummaryText(sequence.curveIds.size, span, policy),
             mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
         )
@@ -310,7 +440,8 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         emit(
             category = AnnouncementCategory.CURVE, priority = priority, stage = stage, targetType = SpeechTargetType.CURVE,
             targetId = curve.id, curveId = curve.id, hazardId = null, targetStart = curve.startOffsetMeters,
-            distance = distanceMeters, text = text, mustBeSpoken = true, createdAtMillis = state.timestampMillis, out = out,
+            targetEnd = curve.endOffsetMeters, distance = distanceMeters, text = text, mustBeSpoken = true,
+            createdAtMillis = state.timestampMillis, out = out,
         )
     }
 
@@ -360,7 +491,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
                         emit(
                             category = hazardCategory(hazard), priority = hazardPriority(hazard), stage = AnnouncementStage.HAZARD,
                             targetType = SpeechTargetType.HAZARD, targetId = hazard.id, curveId = null, hazardId = hazard.id,
-                            targetStart = start, distance = d.coerceAtLeast(0.0),
+                            targetStart = start, targetEnd = end, distance = d.coerceAtLeast(0.0),
                             text = CopilotMessages.hazardText(hazard, d.coerceAtLeast(0.0), remaining, policy),
                             mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
                         )
@@ -494,7 +625,69 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
 
     private fun scheduleManeuvers(analysis: com.roadcopilot.road.RouteAnalysis, state: CopilotVehicleState, progress: Double, speed: Double, out: MutableList<SpeechRequest>) {
         if (out.isNotEmpty()) return
+        // Precise turn guidance is never generated from an uncertain route match.
+        if (state.routeMatchConfidence < 0.45 || state.gpsConfidence < 0.35) return
         val total = analysis.distanceMeters
+        // Authoritative next maneuver supplied by the navigation snapshot: only this maneuver can be
+        // selected (never a passed maneuver or a maneuver from an obsolete route).
+        val authoritative = state.nextManeuverStepIndex != null || state.nextManeuverDistanceMeters != null
+        val depart = analysis.maneuvers.firstOrNull { it.type == ManeuverType.DEPART }
+        if (authoritative && depart != null) {
+            val departNow = "step:${depart.stepIndex}:NOW"
+            val departAdvance = "step:${depart.stepIndex}:ADVANCE"
+            if (departNow !in deliveredManeuverKeys) {
+                if (progress <= 30.0 && progress <= depart.endOffsetMeters + 30.0) {
+                    deliveredManeuverKeys.add(departNow)
+                    deliveredManeuverKeys.add(departAdvance)
+                    emitManeuver(depart, AnnouncementStage.MANEUVER_NOW, 0.0, state, out)
+                    return
+                } else {
+                    // A route started/rerouted mid-way does not announce a departure from the origin.
+                    deliveredManeuverKeys.add(departNow)
+                    deliveredManeuverKeys.add(departAdvance)
+                }
+            }
+        }
+        if (authoritative) {
+            val stepIndex = state.nextManeuverStepIndex
+            val maneuver = if (stepIndex != null) {
+                analysis.maneuvers.firstOrNull { it.stepIndex == stepIndex }
+            } else null
+            if (maneuver == null || maneuver.type == ManeuverType.DEPART) {
+                // No valid authoritative next maneuver: stay silent rather than guessing.
+                return
+            }
+            val isArrive = maneuver.type == ManeuverType.ARRIVE
+            val target = if (isArrive) maneuver.endOffsetMeters.coerceAtLeast(total - 0.5) else maneuver.startOffsetMeters
+            val d = state.nextManeuverDistanceMeters ?: (target - progress)
+            val advanceKey = "step:${maneuver.stepIndex}:ADVANCE"
+            val nowKey = "step:${maneuver.stepIndex}:NOW"
+            if (d < -25.0) {
+                deliveredManeuverKeys.add(nowKey)
+                deliveredManeuverKeys.add(advanceKey)
+                return
+            }
+            val speechSeconds = CopilotMessages.estimateSpeechDurationMillis(
+                CopilotMessages.maneuverText(maneuver.instruction, maneuver.type, AnnouncementStage.MANEUVER_NOW, d.coerceAtLeast(0.0), policy),
+                policy.speechRate,
+            ) / 1000.0
+            val baseNowLead = if (isArrive) 20.0 else 28.0
+            val nowLead = if (speed > 20.0) max(baseNowLead, min(140.0, speed * (speechSeconds + 0.6))) else baseNowLead
+            if (nowKey !in deliveredManeuverKeys && d <= nowLead && d > -25.0) {
+                deliveredManeuverKeys.add(nowKey)
+                deliveredManeuverKeys.add(advanceKey)
+                emitManeuver(maneuver, AnnouncementStage.MANEUVER_NOW, d.coerceAtLeast(0.0), state, out)
+                return
+            }
+            if (d > 900.0) return
+            val speechLead = speed * (speechSeconds + 2.0)
+            val advanceLead = max(CopilotMessages.maneuverAdvanceLead(speed), speechLead).coerceAtMost(900.0)
+            if (advanceKey !in deliveredManeuverKeys && nowKey !in deliveredManeuverKeys && d <= advanceLead && d > nowLead) {
+                deliveredManeuverKeys.add(advanceKey)
+                emitManeuver(maneuver, AnnouncementStage.MANEUVER_ADVANCE, d, state, out)
+            }
+            return
+        }
         for (maneuver in analysis.maneuvers) {
             val isArrive = maneuver.type == ManeuverType.ARRIVE
             val isDepart = maneuver.type == ManeuverType.DEPART
@@ -547,6 +740,8 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
             distance = distance,
             text = CopilotMessages.maneuverText(maneuver.instruction, maneuver.type, stage, distance, policy),
             mustBeSpoken = false, createdAtMillis = state.timestampMillis, out = out,
+            requiredConfidence = 0.45,
+            expiresAtMillis = state.timestampMillis + if (stage == AnnouncementStage.MANEUVER_NOW) 12_000L else 45_000L,
         )
     }
 
@@ -556,13 +751,16 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
     fun announceGearAdvice(voiceTextPt: String?, voiceTextEn: String?, timestampMillis: Long, key: String): SpeechRequest? {
         if (!lastMoving) return null
         val text = CopilotMessages.gearAdviceText(voiceTextPt, voiceTextEn, policy) ?: return null
+        if (!recordExternalIfNew("gear:$key", text)) return null
         val request = buildRequest(
             category = AnnouncementCategory.GEAR_ADVICE, priority = AnnouncementPriority.INFO_VEHICLE_UPDATE,
             stage = AnnouncementStage.GEAR, targetType = SpeechTargetType.GEAR, targetId = key, curveId = null,
             hazardId = null, targetStart = null, distance = null, text = text, mustBeSpoken = false, createdAtMillis = timestampMillis,
+            routeBound = false,
         )
         return if (queue.enqueue(request)) {
             lastAnnouncementText = text
+            recordDecision(timestampMillis, 0.0, null, "QUEUE_INSERTED", "gear_advice", request.id, request.category, request.targetId)
             request
         } else null
     }
@@ -584,11 +782,14 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         if (!lastMoving) return null
         val pt = CopilotMessages.isPortuguese(policy.language)
         val text = (if (pt) textPt ?: textEn else textEn ?: textPt) ?: return null
+        if (!recordExternalIfNew(dedupeKey, text)) return null
         val request = buildRequest(
             category, priority, stage, SpeechTargetType.INFO, dedupeKey, null, null, targetOffsetMeters, null, text, false, timestampMillis,
+            routeBound = false,
         )
         return if (queue.enqueue(request)) {
             lastAnnouncementText = text
+            recordDecision(timestampMillis, 0.0, null, "QUEUE_INSERTED", "external_${category.name}", request.id, request.category, request.targetId)
             request
         } else null
     }
@@ -597,34 +798,84 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
 
     private fun key(curveId: String, stage: AnnouncementStage): String = "$curveId:$stage"
 
+    private fun recordExternalIfNew(dedupeKey: String, text: String): Boolean {
+        val previous = externalHistory[dedupeKey]
+        if (previous == text) return false
+        externalHistory[dedupeKey] = text
+        return true
+    }
+
     private fun buildRequest(
         category: AnnouncementCategory, priority: AnnouncementPriority, stage: AnnouncementStage, targetType: SpeechTargetType,
         targetId: String?, curveId: String?, hazardId: String?, targetStart: Double?, distance: Double?, text: String,
         mustBeSpoken: Boolean, createdAtMillis: Long,
-    ): SpeechRequest = SpeechRequest(
-        id = nextId++, routeGeneration = generation, category = category, priority = priority, stage = stage,
-        targetType = targetType, targetId = targetId, text = text, language = policy.language,
-        speechRate = policy.speechRate, voiceName = policy.voiceName, createdAtMillis = createdAtMillis,
-        targetStartOffsetMeters = targetStart, scheduledDistanceMeters = distance, mustBeSpoken = mustBeSpoken,
-        curveId = curveId, hazardId = hazardId,
-    )
+        requiredConfidence: Double = 0.0,
+        expiresAtMillis: Long? = null,
+        routeBound: Boolean = category in setOf(
+            AnnouncementCategory.NAVIGATION, AnnouncementCategory.CURVE,
+            AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION,
+        ),
+        targetEnd: Double? = null,
+    ): SpeechRequest {
+        val defaultExpiry = when (category) {
+            AnnouncementCategory.NAVIGATION -> if (stage == AnnouncementStage.MANEUVER_NOW) 12_000L else 45_000L
+            AnnouncementCategory.CURVE, AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> 60_000L
+            else -> 30_000L
+        }
+        val defaultConfidence = when (category) {
+            AnnouncementCategory.NAVIGATION -> 0.45
+            AnnouncementCategory.CURVE -> 0.35
+            AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> 0.30
+            else -> 0.0
+        }
+        return SpeechRequest(
+            id = nextId++, routeGeneration = generation, category = category, priority = priority, stage = stage,
+            targetType = targetType, targetId = targetId, text = text, language = policy.language,
+            speechRate = policy.speechRate, voiceName = policy.voiceName, createdAtMillis = createdAtMillis,
+            targetStartOffsetMeters = targetStart, scheduledDistanceMeters = distance, mustBeSpoken = mustBeSpoken,
+            curveId = curveId, hazardId = hazardId,
+            sessionId = sessionId,
+            expiresAtMillis = expiresAtMillis ?: (createdAtMillis + defaultExpiry),
+            requiredConfidence = if (requiredConfidence > 0.0) requiredConfidence else defaultConfidence,
+            targetEndOffsetMeters = targetEnd,
+            routeBound = routeBound,
+        )
+    }
 
     private fun emit(
         category: AnnouncementCategory, priority: AnnouncementPriority, stage: AnnouncementStage, targetType: SpeechTargetType,
         targetId: String?, curveId: String?, hazardId: String?, targetStart: Double?, distance: Double?, text: String,
         mustBeSpoken: Boolean, createdAtMillis: Long, out: MutableList<SpeechRequest>,
+        requiredConfidence: Double = 0.0, expiresAtMillis: Long? = null,
+        targetEnd: Double? = null,
     ): SpeechRequest? {
-        val request = buildRequest(category, priority, stage, targetType, targetId, curveId, hazardId, targetStart, distance, text, mustBeSpoken, createdAtMillis)
+        val request = buildRequest(
+            category, priority, stage, targetType, targetId, curveId, hazardId, targetStart, distance, text,
+            mustBeSpoken, createdAtMillis, requiredConfidence, expiresAtMillis, targetEnd = targetEnd,
+        )
         if (queue.enqueue(request)) {
             lastAnnouncementText = text
             out.add(request)
+            recordDecision(
+                createdAtMillis, targetStart ?: 0.0, null, "QUEUE_INSERTED", "${category.name}:${stage.name}",
+                request.id, request.category, request.targetId,
+            )
             return request
         }
         return null
     }
 
-    private fun updateSnapshot(analysis: com.roadcopilot.road.RouteAnalysis, state: CopilotVehicleState, progress: Double) {
-        val nextCurve = curvesSorted.firstOrNull { it.exitOffsetMeters >= progress - 0.5 && it.id !in skippedCurves }?.let { rc ->
+    private fun updateSnapshot(
+        analysis: com.roadcopilot.road.RouteAnalysis,
+        state: CopilotVehicleState,
+        progress: Double,
+        decisionReason: String? = null,
+    ) {
+        val guidanceVisible = state.routeValid && state.navigationState !in setOf(
+            NavigationState.IDLE, NavigationState.INITIALIZING, NavigationState.WAITING_FOR_GPS,
+            NavigationState.OFF_ROUTE, NavigationState.REROUTING, NavigationState.STOPPED,
+        )
+        val nextCurve = if (!guidanceVisible) null else curvesSorted.firstOrNull { it.exitOffsetMeters >= progress - 0.5 && it.id !in skippedCurves }?.let { rc ->
             val inside = progress >= rc.entryOffsetMeters && progress <= rc.exitOffsetMeters
             NextCurveUi(
                 curveId = rc.id, category = rc.curve.category, direction = rc.curve.direction,
@@ -632,7 +883,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
                 insideCurve = inside,
             )
         }
-        val nextHazard = hazardsSorted.firstOrNull { hazard ->
+        val nextHazard = if (!guidanceVisible) null else hazardsSorted.firstOrNull { hazard ->
             val start = hazard.startOffsetMeters ?: return@firstOrNull false
             val end = hazard.endOffsetMeters ?: start
             end >= progress && announcementRelevant(hazard)
@@ -643,11 +894,18 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
                 severity = h.severity.name, explicitlyMapped = h.mapping == MappingStatus.EXPLICITLY_MAPPED,
             )
         }
-        val nextManeuver = analysis.maneuvers.firstOrNull { m ->
-            m.type != ManeuverType.DEPART && (if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters) > progress + 0.5
-        }?.let { m ->
-            val target = if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters
-            NextManeuverUi(m.stepIndex, m.instruction, (target - progress).coerceAtLeast(0.0))
+        val nextManeuver = if (!guidanceVisible) null else if (state.nextManeuverStepIndex != null) {
+            analysis.maneuvers.firstOrNull { it.stepIndex == state.nextManeuverStepIndex }?.let { m ->
+                val target = if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters
+                NextManeuverUi(m.stepIndex, m.instruction, (state.nextManeuverDistanceMeters ?: (target - progress)).coerceAtLeast(0.0))
+            }
+        } else {
+            analysis.maneuvers.firstOrNull { m ->
+                m.type != ManeuverType.DEPART && (if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters) > progress + 0.5
+            }?.let { m ->
+                val target = if (m.type == ManeuverType.ARRIVE) m.endOffsetMeters else m.startOffsetMeters
+                NextManeuverUi(m.stepIndex, m.instruction, (target - progress).coerceAtLeast(0.0))
+            }
         }
         val curvesAhead = curvesSorted.count { it.id !in skippedCurves && it.exitOffsetMeters >= progress - 0.5 }
         _snapshot.value = CopilotSnapshot(
@@ -655,7 +913,39 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
             nextCurve = nextCurve, nextHazard = nextHazard, nextManeuver = nextManeuver,
             lastAnnouncementText = lastAnnouncementText, pendingCount = queue.size(),
             spokenCurveIds = deliveredCurveIds.toSet(), curvesAheadCount = curvesAhead, hasActiveRoute = true,
+            sessionId = sessionId, navigationState = state.navigationState, snapshotVersion = state.snapshotVersion,
+            gpsConfidence = state.gpsConfidence, routeMatchConfidence = state.routeMatchConfidence,
+            nextManeuverLifecycle = state.nextManeuverLifecycle, lastDecisionReason = decisionReason,
         )
+    }
+
+    private fun recordDecision(
+        timestampMillis: Long,
+        progressMeters: Double,
+        navigationState: NavigationState?,
+        action: String,
+        reason: String,
+        requestId: Long? = null,
+        category: AnnouncementCategory? = null,
+        targetId: String? = null,
+    ) {
+        synchronized(_decisionLog) {
+            if (_decisionLog.size >= 5_000) _decisionLog.removeAt(0)
+            _decisionLog.add(
+                DecisionRecord(
+                    timestampMillis = timestampMillis,
+                    sessionId = sessionId,
+                    routeGeneration = generation,
+                    progressMeters = progressMeters,
+                    navigationState = navigationState,
+                    action = action,
+                    reason = reason,
+                    requestId = requestId,
+                    category = category,
+                    targetId = targetId,
+                ),
+            )
+        }
     }
 
     companion object {

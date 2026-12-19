@@ -14,8 +14,8 @@ android {
         applicationId = "com.roadcopilot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.3.9"
+        versionCode = 24
+        versionName = "1.4.0"
     }
     signingConfigs {
         create("release") {
@@ -100,5 +100,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

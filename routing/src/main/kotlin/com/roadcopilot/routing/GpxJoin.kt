@@ -84,11 +84,13 @@ object GpxJoinPlanner {
                 geometry = listOf(remainingGeometry.last()),
             ),
         )
-        return trailRoute.copy(
-            geometry = remainingGeometry,
-            distanceMeters = remainingDistance,
-            durationSeconds = duration,
-            steps = steps,
+        return RouteGeometryReconciler.reconcile(
+            trailRoute.copy(
+                geometry = remainingGeometry,
+                distanceMeters = remainingDistance,
+                durationSeconds = duration,
+                steps = steps,
+            ),
         )
     }
 
@@ -160,17 +162,19 @@ object GpxJoinPlanner {
                 endOffsetMeters = totalDistance, geometry = listOf(geometry.last()),
             ),
         )
-        return trailRoute.copy(
-            geometry = geometry,
-            distanceMeters = totalDistance,
-            durationSeconds = totalDuration,
-            steps = steps,
-            avoidTolls = connectorRoute.avoidTolls,
-            avoidHighways = connectorRoute.avoidHighways,
-            avoidUnpaved = connectorRoute.avoidUnpaved,
-            rallyMode = connectorRoute.rallyMode,
-            isOffline = connectorRoute.isOffline && trailRoute.isOffline,
-            dataSource = trailRoute.dataSource,
+        return RouteGeometryReconciler.reconcile(
+            trailRoute.copy(
+                geometry = geometry,
+                distanceMeters = totalDistance,
+                durationSeconds = totalDuration,
+                steps = steps,
+                avoidTolls = connectorRoute.avoidTolls,
+                avoidHighways = connectorRoute.avoidHighways,
+                avoidUnpaved = connectorRoute.avoidUnpaved,
+                rallyMode = connectorRoute.rallyMode,
+                isOffline = connectorRoute.isOffline && trailRoute.isOffline,
+                dataSource = trailRoute.dataSource,
+            ),
         )
     }
 

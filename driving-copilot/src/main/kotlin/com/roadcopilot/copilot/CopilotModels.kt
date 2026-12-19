@@ -3,6 +3,8 @@ package com.roadcopilot.copilot
 import com.roadcopilot.curve.CurveCategory
 import com.roadcopilot.curve.CurveDirection
 import com.roadcopilot.hazard.HazardType
+import com.roadcopilot.navigation.ManeuverLifecycle
+import com.roadcopilot.navigation.NavigationState
 
 enum class AnnouncementCategory { NAVIGATION, CURVE, HAZARD, ELEVATION, VEHICLE_WARNING, FUEL_WARNING, DIAGNOSTIC, TRIP_INFO, GEAR_ADVICE }
 
@@ -43,18 +45,38 @@ data class SpeechRequest(
     val mustBeSpoken: Boolean = false,
     val curveId: String? = null,
     val hazardId: String? = null,
+    /** Navigation session identity; empty only for legacy/unit-test requests. */
+    val sessionId: String = "",
+    /** Absolute expiration (epoch/simulation millis). Validated again immediately before playback. */
+    val expiresAtMillis: Long = Long.MAX_VALUE,
+    /** Minimum authoritative route matching confidence required to speak this request. */
+    val requiredConfidence: Double = 0.0,
+    /** Optional end of the target section (interval hazards). */
+    val targetEndOffsetMeters: Double? = null,
+    /** Optional matched route segment near the target (for validation/diagnostics). */
+    val targetSegmentIndex: Int? = null,
+    /** True when the message depends on the active route and must be invalidated off-route. */
+    val routeBound: Boolean = true,
 ) {
-    val dedupeKey: String get() = "$routeGeneration:$targetType:${targetId ?: "-"}:$stage"
+    val dedupeKey: String
+        get() = "${if (sessionId.isNotEmpty()) "$sessionId:" else ""}$routeGeneration:$targetType:${targetId ?: "-"}:$stage"
 
     /** True when the vehicle has already passed this target far enough that speaking it is stale. */
     fun isStaleAt(progressMeters: Double): Boolean {
         val target = targetStartOffsetMeters ?: return false
         return when (category) {
             AnnouncementCategory.CURVE, AnnouncementCategory.NAVIGATION -> progressMeters > target + 25.0
-            AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> progressMeters > target + 150.0
+            AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> {
+                val end = targetEndOffsetMeters ?: target
+                // Point hazards are stale once behind; interval hazards remain valid inside their section.
+                progressMeters > if (targetEndOffsetMeters != null) end + 5.0 else target + 5.0
+            }
             else -> false
         }
     }
+
+    /** True when this request has expired in wall/simulation time. */
+    fun isExpiredAt(nowMillis: Long): Boolean = expiresAtMillis != Long.MAX_VALUE && nowMillis > expiresAtMillis
 }
 
 /** Priority queue with de-duplication, obsolete-item pruning and route-generation cancellation. */
@@ -142,6 +164,17 @@ class AnnouncementQueue {
 
     @Synchronized
     fun pendingForTest(): List<SpeechRequest> = items.sortedWith(comparator)
+
+    /** Removes entries matching [predicate], returning them so callers can log the cancellation. */
+    @Synchronized
+    fun removeIf(predicate: (SpeechRequest) -> Boolean): List<SpeechRequest> {
+        val removed = items.filter(predicate)
+        if (removed.isNotEmpty()) {
+            items.removeAll(removed.toSet())
+            removed.forEach { keys.remove(it.dedupeKey) }
+        }
+        return removed
+    }
 }
 
 /** Speed at which spoken guidance is allowed to start (about 3 km/h). */
@@ -160,6 +193,19 @@ data class CopilotVehicleState(
     val insideCurveId: String? = null,
     /** Whether the vehicle is actually in motion; route guidance is never scheduled while stopped. */
     val isMoving: Boolean = speedMps.isFinite() && speedMps >= COPILOT_MOVING_SPEED_MPS,
+    /** Authoritative navigation snapshot context; null fields preserve legacy/test behavior. */
+    val sessionId: String? = null,
+    val routeGeneration: Long? = null,
+    val navigationState: NavigationState? = null,
+    val gpsConfidence: Double = 1.0,
+    val routeMatchConfidence: Double = 1.0,
+    val snapshotVersion: Long = 0L,
+    /** Authoritative next maneuver; when provided the engine does not rescan the route analysis. */
+    val nextManeuverStepIndex: Int? = null,
+    val nextManeuverDistanceMeters: Double? = null,
+    val nextManeuverLifecycle: ManeuverLifecycle? = null,
+    /** False when the active route must not produce guidance (e.g. off-route/rerouting). */
+    val routeValid: Boolean = true,
 )
 
 /**
@@ -209,10 +255,31 @@ data class CopilotSnapshot(
     val spokenCurveIds: Set<String> = emptySet(),
     val curvesAheadCount: Int = 0,
     val hasActiveRoute: Boolean = false,
+    val sessionId: String = "",
+    val navigationState: NavigationState? = null,
+    val snapshotVersion: Long = 0L,
+    val gpsConfidence: Double = 1.0,
+    val routeMatchConfidence: Double = 1.0,
+    val nextManeuverLifecycle: ManeuverLifecycle? = null,
+    val lastDecisionReason: String? = null,
 )
 
 data class AnnouncementRecord(
     val request: SpeechRequest,
     val progressMetersAtScheduling: Double,
     val delivered: Boolean = false,
+)
+
+/** Event-level decision record used by deterministic simulation and diagnostics. */
+data class DecisionRecord(
+    val timestampMillis: Long,
+    val sessionId: String,
+    val routeGeneration: Long,
+    val progressMeters: Double,
+    val navigationState: NavigationState?,
+    val action: String,
+    val reason: String,
+    val requestId: Long? = null,
+    val category: AnnouncementCategory? = null,
+    val targetId: String? = null,
 )

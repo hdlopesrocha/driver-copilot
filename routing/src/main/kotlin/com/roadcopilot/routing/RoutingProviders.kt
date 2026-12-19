@@ -76,8 +76,9 @@ class OsrmRoutingProvider(
 
     private fun parseRoute(obj: JsonObject, request: RouteRequest, avoidTolls: Boolean, avoidHighways: Boolean): Route {
         val geometry = parseGeoJsonLineString(obj["geometry"]?.jsonObject) ?: error("OSRM route without geometry")
-        val distance = obj["distance"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-        val duration = obj["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+        if (geometry.size < 2) error("OSRM route geometry has fewer than two points")
+        val distance = obj["distance"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val duration = obj["duration"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val legs = obj["legs"]?.jsonArray ?: JsonArray(emptyList())
         val rawSteps = legs.flatMap { leg -> (leg.jsonObject["steps"] as? JsonArray) ?: JsonArray(emptyList()) }
         var cumulative = 0.0
@@ -87,20 +88,21 @@ class OsrmRoutingProvider(
             val typeRaw = maneuver?.get("type")?.jsonPrimitive?.contentOrNull ?: "continue"
             val modifierRaw = maneuver?.get("modifier")?.jsonPrimitive?.contentOrNull
             val (type, modifier) = mapOsrmManeuver(typeRaw, modifierRaw)
-            val stepDistance = step["distance"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-            val stepDuration = step["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+            val stepDistance = (step["distance"]?.jsonPrimitive?.doubleOrNull ?: 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val stepDuration = (step["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             val name = step["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val ref = step["ref"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val exit = maneuver?.get("exit")?.jsonPrimitive?.intOrNull
             val stepGeometry = parseGeoJsonLineString(step["geometry"]?.jsonObject) ?: emptyList()
+            val maneuverPoint = parseOsrmLocation(maneuver?.get("location"))
             val instruction = ManeuverTextGenerator.generate(type, modifier, name, ref, exit, request.language)
             val start = cumulative
-            val end = (cumulative + stepDistance).coerceAtMost(distance.coerceAtLeast(cumulative + stepDistance))
+            val end = cumulative + stepDistance
             cumulative += stepDistance
             RouteStep(
                 index = index, instruction = instruction, roadName = name, ref = ref, distanceMeters = stepDistance,
                 durationSeconds = stepDuration, maneuverType = type, modifier = modifier, startOffsetMeters = start,
-                endOffsetMeters = end, geometry = stepGeometry, exitNumber = exit,
+                endOffsetMeters = end, geometry = stepGeometry, exitNumber = exit, maneuverPoint = maneuverPoint,
             )
         }
         return Route(
@@ -117,8 +119,16 @@ class OsrmRoutingProvider(
             if (arr.size < 2) return@mapNotNull null
             val lon = arr[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
             val lat = arr[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
-            if (lat in -90.0..90.0 && lon in -180.0..180.0) GeoPoint(lat, lon) else null
+            if (lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0) GeoPoint(lat, lon) else null
         }
+    }
+
+    private fun parseOsrmLocation(element: kotlinx.serialization.json.JsonElement?): GeoPoint? {
+        val arr = element as? JsonArray ?: return null
+        if (arr.size < 2) return null
+        val lon = arr[0].jsonPrimitive.doubleOrNull ?: return null
+        val lat = arr[1].jsonPrimitive.doubleOrNull ?: return null
+        return if (lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0) GeoPoint(lat, lon) else null
     }
 
     companion object {
@@ -223,8 +233,8 @@ class ValhallaRoutingProvider(
             val maneuvers = leg["maneuvers"] as? JsonArray ?: JsonArray(emptyList())
             for (mEl in maneuvers) {
                 val m = mEl.jsonObject
-                val lengthMeters = (m["length"]?.jsonPrimitive?.doubleOrNull ?: 0.0) * 1000.0
-                val timeSec = m["time"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                val lengthMeters = ((m["length"]?.jsonPrimitive?.doubleOrNull ?: 0.0) * 1000.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                val timeSec = (m["time"]?.jsonPrimitive?.doubleOrNull ?: 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
                 val numericType = m["type"]?.jsonPrimitive?.intOrNull ?: 0
                 val (type, modifier) = mapValhallaManeuver(numericType)
                 val names = (m["street_names"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -237,6 +247,7 @@ class ValhallaRoutingProvider(
                 val stepGeometry = if (begin != null && end != null && legGeometry.isNotEmpty()) {
                     legGeometry.subList(begin.coerceIn(0, legGeometry.lastIndex), (end + 1).coerceIn(0, legGeometry.size))
                 } else emptyList()
+                val maneuverPoint = begin?.let { legGeometry.getOrNull(it.coerceIn(0, legGeometry.lastIndex)) }
                 val start = cumulative
                 cumulative += lengthMeters
                 steps.add(
@@ -244,10 +255,12 @@ class ValhallaRoutingProvider(
                         index = steps.size, instruction = instruction, roadName = roadName, distanceMeters = lengthMeters,
                         durationSeconds = timeSec, maneuverType = type, modifier = modifier, startOffsetMeters = start,
                         endOffsetMeters = cumulative, geometry = stepGeometry, exitNumber = exit,
+                        maneuverPoint = maneuverPoint,
                     ),
                 )
             }
         }
+        if (fullGeometry.size < 2) error("Valhalla route geometry has fewer than two points")
         val route = Route(
             providerId = id, profile = request.profile, geometry = fullGeometry, distanceMeters = distanceKm * 1000.0,
             durationSeconds = timeSeconds, steps = steps, avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways,

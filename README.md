@@ -29,7 +29,7 @@ must point `sdk.dir` to the Android SDK (`/home/hdlrocha/android-sdk` here). Gra
 configured in `gradle.properties` (`org.gradle.java.home`).
 
 ```bash
-./gradlew test                 # 244 unit tests (JVM + Android local unit tests, 37 test classes)
+./gradlew test                 # 318 unit tests (JVM + Android local unit tests, 45 test classes)
 ./gradlew :app:assembleRelease # signed release APK (releases never publish debug builds)
 ./gradlew :app:assembleDebug   # optional local development build only
 cd docs && pdflatex ROAD_COPILOT_SPECIFICATION.tex   # and each other .tex document
@@ -45,7 +45,7 @@ the `gh-pages` branch:
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
 - Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
-- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.9.apk`)
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.4.0.apk`)
 
 ```bash
 cd site
@@ -55,7 +55,7 @@ npm run dev                    # local preview at http://localhost:5173/road-cop
 ```
 
 APKs are built and attached to a GitHub Release by the workflow `.github/workflows/android-release.yml`
-when a version tag is pushed (for example `v1.3.2`). The workflow builds only the release variant
+when a version tag is pushed (for example `v1.4.0`). The workflow builds only the release variant
 (`isDebuggable = false`) and publishes `RoadCopilot-vX.Y.Z.apk` (from the tag), a
 `RoadCopilot-latest.apk` alias, `portugal-national-pack.zip` and `SHA256SUMS.txt`; debug APKs are
 never published. Release assets are named `RoadCopilot-vX.Y.Z.apk` across all releases. Additional European
@@ -80,9 +80,13 @@ and can be installed directly on Android.
   duration, next curve, next hazard, voice announcement, GPS/off-route, predictive intelligence,
   profile, Rally mode and camera controls), with clean-default/show-all/clear presets. Nominatim
   explicit search, OSRM and Valhalla providers, alternatives, avoid preferences, GPS tracking,
-  confidence-based map matching, off-route detection and recalculation (including offline
-  recalculation from downloaded graphs or the active/saved route's captured OSM corridor), and route
-  snapshots for offline reuse. Navigation can start from the current GPS position: if that position
+  authoritative versioned navigation snapshots with validated/adaptive GPS filtering, route-aware
+  map matching (including parallel-road corridor alternatives and wrong-carriageway detection),
+  geometry-reconciled route/maneuver offsets, maneuver lifecycle tracking, transactional rerouting
+  with stale-result rejection, a centralized deduplicated/urgency-aware speech decision engine and
+  single-utterance TTS playback (off-route detection and recalculation also work offline from
+  downloaded graphs or the active/saved route's captured OSM corridor), and route snapshots for
+  offline reuse. Navigation can start from the current GPS position: if that position
   is on the route it starts from the nearest point, otherwise the route is recalculated from the GPS
   position to the destination. In `Rota completa` the origin and destination of the planned/loaded
   route can be edited (place search or current GPS for the origin) and the route is recalculated.

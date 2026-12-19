@@ -360,7 +360,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Explicit diagnostic voice preview from the settings screen, never an automatic announcement.
+     * It is blocked during active navigation so it cannot contend with scheduled guidance.
+     */
     fun testVoice(text: String) {
+        if (container.navigationActive) {
+            toast("Termine a navegação antes de testar a voz.")
+            return
+        }
         viewModelScope.launch {
             val policy = container.activePolicy
             val request = SpeechRequest(
