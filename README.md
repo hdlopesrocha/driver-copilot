@@ -45,7 +45,7 @@ the `gh-pages` branch:
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
 - Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
-- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.4.0.apk`)
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.4.1.apk`)
 
 ```bash
 cd site
@@ -55,7 +55,7 @@ npm run dev                    # local preview at http://localhost:5173/road-cop
 ```
 
 APKs are built and attached to a GitHub Release by the workflow `.github/workflows/android-release.yml`
-when a version tag is pushed (for example `v1.4.0`). The workflow builds only the release variant
+when a version tag is pushed (for example `v1.4.1`). The workflow builds only the release variant
 (`isDebuggable = false`) and publishes `RoadCopilot-vX.Y.Z.apk` (from the tag), a
 `RoadCopilot-latest.apk` alias, `portugal-national-pack.zip` and `SHA256SUMS.txt`; debug APKs are
 never published. Release assets are named `RoadCopilot-vX.Y.Z.apk` across all releases. Additional European

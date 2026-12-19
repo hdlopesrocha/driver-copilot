@@ -59,7 +59,20 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Release APK build attempt $attempt"
+            if ./gradlew :app:assembleRelease --no-daemon --stacktrace; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Gradle build failed; retrying in 20s..."
+              sleep 20
+            fi
+          done
+          echo "Release APK build failed after 3 attempts" >&2
+          exit 1
 
       - name: Build Portugal national offline pack
         run: |
@@ -119,7 +132,7 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
-            ## Novidades v1.4.0
+            ## Novidades v1.4.1
             - Reestruturação completa da navegação e do copiloto: estado de navegação autoritativo, versionado e único (`NavigationSnapshot`) partilhado por UI, HUD, Android Auto, copiloto e gravação de viagem.
             - GPS robusto: validação de coordenadas, timestamps antigos/duplicados/fora de ordem, precisão pobre, saltos e acelerações implícitas; estimativa de velocidade quando ausente, zero ou incorreta; supressão de jitter parado; filtro adaptativo de posição; rumo separado da direção da rota e confiança com recuperação progressiva.
             - Map matching sensível à rota com janela de continuidade, deteção de contramão e discriminação de estradas paralelas usando vias OSM vizinhas do corredor; progresso congelado fora da rota, suporte a inversão de marcha/retorno e loops.

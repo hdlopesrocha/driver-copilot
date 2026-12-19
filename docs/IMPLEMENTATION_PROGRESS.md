@@ -720,7 +720,7 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   Full tests and release build pass; version bumped to 1.3.9 (versionCode 23). This release also
   contains the movement-gated route-focused TTS fix (driving-copilot engine changes committed here).
 
-### Phase 40 — Navigation accuracy, route intelligence and driving copilot overhaul — v1.4.0
+### Phase 40 — Navigation accuracy, route intelligence and driving copilot overhaul — v1.4.1
 - Introduced an authoritative immutable versioned `NavigationSnapshot`, explicit navigation state
   machine (`IDLE`, `INITIALIZING`, `WAITING_FOR_GPS`, `NAVIGATING`, `GPS_DEGRADED`, `OFF_ROUTE`,
   `REROUTING`, `RECOVERING`, `ARRIVED`, `STOPPED`), session identity and route-generation authority
@@ -752,7 +752,9 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
 - Added `docs/navigation_copilot_audit.tex`, `navigation_copilot_architecture.tex`,
   `navigation_copilot_validation.tex` (+ compiled PDFs). Full test suite: 318 unique tests in 45
   test classes, 0 failures; debug/release APKs build and release APK verifies with `apksigner`
-  (v2). Version bumped to 1.4.0 (versionCode 24).
+  (v2). Version bumped to 1.4.1 (versionCode 25); the v1.4.0 tag was not published as a release
+  after the CI build hit a transient KSP plugin repository-resolution failure, so the release
+  workflow now retries the Gradle build before publishing.
 - Remaining limitations: device/emulator runtime validation could not be completed in this
   environment (headless emulator attempt blocked by host disk space ~1.6 GB free), and real Android
   TTS/audio focus, GPS multipath, Bluetooth OBD and physical Android Auto head-unit/audio-device
