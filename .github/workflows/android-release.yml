@@ -119,6 +119,11 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Correções v1.3.8
+            - TTS só fala com navegação ativa e veículo em movimento: para de falar quando o veículo para e nunca agenda nem marca avisos como entregues com o carro parado.
+            - Voz focada no trajecto: manobras, curvas, perigos e descidas da rota passam à frente de curvas/perigos; avisos de mudança, diagnóstico, combustível, resumos de inteligência/memória e outro ruído deixam de ser falados.
+            - Instruções de manobra têm prioridade no agendamento para não serem abafadas por avisos de curvas; mensagens interrompidas por uma paragem são repetidas quando o veículo volta a mover-se, se ainda forem relevantes.
+
             ## Novidades v1.3.7
             - Conduzir e HUD: orientação e bloqueio do mapa configuráveis entre **GPS** (bloqueado no GPS, orientado pelo movimento), **Norte** (bloqueado no GPS, orientado a norte) e **Livre** (arrastar, ampliar, rodar; em Conduzir também inclinar com dois dedos).
             - Tocar/arrastar no mapa num modo bloqueado passa automaticamente para **Livre**; os botões GPS/Norte voltam a fixar e recentrar no veículo. O marcador 3D fica ancorado à posição GPS projetada e roda com o mapa.

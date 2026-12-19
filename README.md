@@ -45,7 +45,7 @@ the `gh-pages` branch:
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
 - Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
-- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.7.apk`)
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.8.apk`)
 
 ```bash
 cd site
@@ -158,10 +158,15 @@ and can be installed directly on Android.
 - **Predictive voice copilot**: dynamic speed-based lead distances, multi-stage announcements per
   verbosity, mandatory catch-up, every curve always announced (very slight included), sequence
   sentences, hazard batching/merging, interval wording, PT-PT and English, priority queue, audio focus
-  and real Android TextToSpeech with language/voice availability checks. Announcements are paced in
-  real time: at most one new request per vehicle update, only the current/next curve and next
-  maneuver are scheduled, hazard groups emit one per update, scheduling pauses while TTS is speaking,
-  stale targets behind the vehicle are discarded/skipped, and a short pause separates utterances.
+  and real Android TextToSpeech with language/voice availability checks. Spoken guidance is strictly
+  **route-focused and movement-gated**: it only runs during active navigation and while the vehicle
+  is actually moving (hysteresis + progress fallback), pauses/skips everything at standstill, and
+  cuts the current utterance immediately when the vehicle stops; announcements are never marked
+  delivered while parked. Turn-by-turn maneuvers are scheduled before hazards and curves so route
+  instructions are not starved; gear advice, diagnostics, fuel warnings, generic intelligence
+  summaries and road-memory chatter are visual/replay-only and never mixed into TTS. Announcements
+  are paced in real time: at most one new request per vehicle update, one speech at a time, stale
+  targets behind the vehicle are discarded/skipped, and a short pause separates utterances.
 - **Vehicle telemetry and diagnostics**: ELM327 protocol, Classic SPP + BLE GATT transports, 33 Mode 01
   PIDs, supported-PID discovery, unsupported/invalid/stale/disconnected states, speed-source manager
   (OBD vs GPS with explicit fallback and discrepancy), fuel estimates, DTC read/clear (explicit
@@ -169,7 +174,8 @@ and can be installed directly on Android.
   profiles, maintenance notes.
 - **Gear shift advisor**: vehicle-specific RPM plans, predicted RPM from gear ratios, overspeed
   rejection, uphill/downhill/engine braking/curve-aware advice, automatic/CVT advice, EV/hybrid
-  no-shift energy advice, hysteresis/cooldown, spoken recommendations and dashboard widget.
+  no-shift energy advice, hysteresis/cooldown, visual recommendations/dashboard widget and optional
+  gear voice settings (TTS output is reserved for route guidance).
 - **Driving profiles**: Smooth, Defensive, Normal, Dynamic and custom profiles; central profile engine
   feeding copilot, gear advisor, analytics, routing preferences and dashboard; safe bounds; profile
   history per trip and comparison analytics with sample-size caveats.

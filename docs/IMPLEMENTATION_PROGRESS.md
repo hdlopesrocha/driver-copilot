@@ -685,6 +685,22 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   position. Verified on emulator in both Conduzir and HUD (GPS, Norte, swipe auto-unlock/Livre,
   route/roads free pan, GPS relock); release build/tests pass. Version bumped to 1.3.7 (versionCode 21).
 
+### Phase 38 — Movement-gated, route-focused TTS — v1.3.8
+- Movement gating in `NavigationSessionManager`: tracks confirmed vehicle movement with hysteresis
+  (start >= 3 km/h sustained 800 ms, stop <= 1 km/h sustained 1.2 s) plus route-progress fallback
+  when no speed reading exists; exposes navigation-active/moving flags to `AppContainer`.
+- Speaker loop now refuses to speak unless navigation is active and the vehicle is moving, never
+  dequeues while parked (no backlog), cuts speech immediately when the vehicle stops, and requeues
+  interrupted route guidance if still fresh when movement resumes.
+- `CopilotEngine` never schedules or marks route announcements during standstill, rejects external
+  speech while stopped, and prioritizes maneuvers before hazards/elevation before curves so turn
+  instructions are not starved. Non-route chatter from gear advice, intelligence summaries,
+  environmental/memory advisories, diagnostics and fuel is visual/replay-only; spoken output is
+  limited to route guidance (maneuvers/curves/hazards/elevation) and critical safety alerts.
+- Added unit tests for stationary silence/no delivery, movement resume, maneuver priority over
+  curves, and route-guidance speech classification. Full tests and release build pass; version
+  bumped to 1.3.8 (versionCode 22).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

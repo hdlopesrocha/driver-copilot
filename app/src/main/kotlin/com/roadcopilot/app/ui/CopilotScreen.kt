@@ -47,6 +47,7 @@ fun CopilotScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             InfoRow("Avisos de perigo (fator de distância)", String.format(Locale.US, "%.2f", policy.hazardAnnouncement.distanceFactor))
             InfoRow("Velocidade da fala", String.format(Locale.US, "%.2f", policy.voice.speechRate))
             InfoRow("Voz selecionada", policy.voice.voiceName ?: "Automática (melhor voz local)")
+            InfoRow("Quando fala", "Só com navegação ativa e veículo em movimento — manobras, curvas e perigos do trajecto")
             Text(
                 "Todas as curvas detetadas são anunciadas, incluindo curvas muito ligeiras. A verbividade altera o detalhe e o número de fases, nunca dispensa curvas. Os avisos essenciais de perigo não podem ser desativados.",
                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,

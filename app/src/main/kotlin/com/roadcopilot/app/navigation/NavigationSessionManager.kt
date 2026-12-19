@@ -221,6 +221,11 @@ class NavigationSessionManager @Inject constructor(
     private var lastRecalcAttemptAt = 0L
     private var lastFix: LocationFix? = null
     private var lastFixTimestamp = 0L
+    private var vehicleMoving = false
+    private var movingSinceMillis: Long? = null
+    private var stationarySinceMillis: Long? = null
+    private var lastMovementProgress = 0.0
+    private var lastMovementProgressAt = 0L
     private var manualGearOverride: Int? = null
     private var previousObservedGear: Int? = null
     private var previousObservedRpm: Double? = null
@@ -1165,6 +1170,13 @@ class NavigationSessionManager @Inject constructor(
             val useSimulation = settings.developerMode && settings.simulationEnabled
             container.simulatorSpeedKmh = settings.simulatedSpeedKmh
             container.simulatorDropout = settings.developerMode && settings.simulationGpsDropout
+            vehicleMoving = false
+            movingSinceMillis = null
+            stationarySinceMillis = null
+            lastMovementProgress = initialProgressMeters
+            lastMovementProgressAt = 0L
+            container.navigationActive = true
+            container.vehicleMoving = false
             _ui.update {
                 it.copy(
                     active = true, analyzing = false, route = route, analysis = analysis, progress = null, routeGeneration = generation,
@@ -1192,6 +1204,12 @@ class NavigationSessionManager @Inject constructor(
         } catch (e: Exception) {
             ending = false
             activeRoute = null; activeAnalysis = null; tracker = null
+            vehicleMoving = false
+            movingSinceMillis = null
+            stationarySinceMillis = null
+            lastMovementProgressAt = 0L
+            container.navigationActive = false
+            container.vehicleMoving = false
             _ui.update { it.copy(active = false, analyzing = false, error = e.message ?: "Falha ao iniciar a navegação.") }
         }
     }
@@ -1273,6 +1291,39 @@ class NavigationSessionManager @Inject constructor(
         processProgress(progress.copy(gpsLost = true, status = MatchStatus.DEGRADED), lastFix, simulated = _ui.value.simulation)
     }
 
+    /** Returns the effective speed (km/h) used for movement gating and guidance pacing. */
+    private fun updateMovementState(now: Long, speedKmh: Double?, progressMeters: Double): Double {
+        val measuredSpeed = speedKmh?.takeIf { it.isFinite() && it >= 0.0 }
+        var speed = measuredSpeed ?: 0.0
+        // Fallback when no usable speed reading exists: derive it from route progress change.
+        if (measuredSpeed == null || measuredSpeed < 0.5) {
+            val dt = (now - lastMovementProgressAt) / 1000.0
+            if (lastMovementProgressAt > 0L && dt in 0.2..10.0) {
+                val delta = progressMeters - lastMovementProgress
+                if (delta > 1.5) {
+                    val progressSpeedKmh = delta / dt * 3.6
+                    if (progressSpeedKmh.isFinite() && progressSpeedKmh >= 0.0) speed = progressSpeedKmh
+                }
+            }
+        }
+        lastMovementProgress = progressMeters
+        lastMovementProgressAt = now
+        if (speed >= 3.0) {
+            if (movingSinceMillis == null) movingSinceMillis = now
+            stationarySinceMillis = null
+            if (now - (movingSinceMillis ?: now) >= 800L) vehicleMoving = true
+        } else if (speed <= 1.0) {
+            movingSinceMillis = null
+            if (stationarySinceMillis == null) stationarySinceMillis = now
+            if (now - (stationarySinceMillis ?: now) >= 1_200L) vehicleMoving = false
+        } else {
+            // Between 1 and 3 km/h keep the previous state (hysteresis against GPS jitter).
+            stationarySinceMillis = null
+        }
+        container.vehicleMoving = vehicleMoving
+        return speed
+    }
+
     private suspend fun processProgress(progress: RouteProgress, fix: LocationFix?, simulated: Boolean) {
         val analysis = activeAnalysis ?: return
         val route = activeRoute ?: return
@@ -1289,14 +1340,19 @@ class NavigationSessionManager @Inject constructor(
             recalcJob = scope.launch { recalculateRoute(progress) }
         }
 
-        // Feed the announcement scheduler.
+        // Feed the announcement scheduler. Spoken guidance is strictly gated on real movement so
+        // a parked vehicle stays silent and no announcements are marked delivered while stopped.
         val telemetry = container.telemetry
         val speedState = telemetry.speedState.value
-        val speedMps = speedState.activeSpeedKmh?.div(3.6) ?: fix?.speedMps ?: 0.0
+        val activeSpeed = speedState.activeSpeedKmh?.takeIf { it.isFinite() && it >= 0.0 }
+        val speedKmh = activeSpeed ?: fix?.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)
+        val effectiveSpeedKmh = updateMovementState(now, speedKmh, progress.progressMeters)
+        val speedMps = effectiveSpeedKmh / 3.6
         val newRequests = container.copilotEngine.onVehicleState(
             com.roadcopilot.copilot.CopilotVehicleState(
                 timestampMillis = now, progressMeters = progress.progressMeters, speedMps = speedMps,
                 speedSourceLabel = speedState.activeSource.name, gpsAccuracyMeters = fix?.accuracyMeters,
+                isMoving = vehicleMoving,
             ),
         )
         val recorder = tripRecorder
@@ -1406,15 +1462,8 @@ class NavigationSessionManager @Inject constructor(
         container.setGearResult(gearResult)
         val recommendation = gearResult.recommendation
         if (gearResult.newRecommendation && recommendation != null) {
-            var spoken = false
-            if (gearResult.shouldSpeak) {
-                val req = container.copilotEngine.announceGearAdvice(gearResult.voiceTextPt, gearResult.voiceTextEn, now, gearResult.voiceKey ?: recommendation.recommendationId)
-                if (req != null) {
-                    spoken = true
-                    tripRecorder?.onGearRecommendation()
-                }
-            }
-            container.persistGearRecommendation(recommendation, tripId, voiceDelivered = spoken)
+            // Gear advice stays visual only: spoken output is reserved for route guidance.
+            container.persistGearRecommendation(recommendation, tripId, voiceDelivered = false)
         }
         // Actual gear changes (observable gear signal or driver-selected gear) for the gear history.
         val observedGear = gear?.takeIf { it in 1..12 }
@@ -1476,9 +1525,9 @@ class NavigationSessionManager @Inject constructor(
 
     /**
      * Per-tick integration of the predictive road, environmental, confidence, context, memory,
-     * learning, calibration, diagnostic and replay systems. All optional voice messages are advisory
-     * and go through [CopilotEngine.enqueueExternal], so curve/legal/safety announcements are never
-     * removed or weakened.
+     * learning, calibration, diagnostic and replay systems. Advisory intelligence stays visual and
+     * in replay markers; spoken output is reserved for CopilotEngine route guidance (maneuvers,
+     * curves, hazards/elevation) so the voice never drifts into unrelated chatter.
      */
     private suspend fun evaluateIntelligence(progress: RouteProgress, fix: LocationFix?, now: Long, simulated: Boolean) {
         val analysis = activeAnalysis ?: return
@@ -1604,11 +1653,8 @@ class NavigationSessionManager @Inject constructor(
                         val textPt = road.voiceSummaryPt.ifBlank { primary.recommendations.firstOrNull()?.textPt ?: "" }
                         val textEn = road.voiceSummaryEn.ifBlank { primary.recommendations.firstOrNull()?.textEn ?: textPt }
                         val firstCurve = analysis.curves.firstOrNull { it.id == firstId }
-                        container.copilotEngine.enqueueExternal(
-                            AnnouncementCategory.CURVE,
-                            if (primary.maxCategory == CurveCategory.SHARP || primary.maxCategory == CurveCategory.VERY_SHARP) AnnouncementPriority.UPCOMING_SHARP_CURVE else AnnouncementPriority.MODERATE_CURVE,
-                            textPt, textEn, "intel:$key", now, targetOffsetMeters = firstCurve?.entryOffsetMeters, stage = AnnouncementStage.SEQUENCE_SUMMARY,
-                        )
+                        // Spoken route guidance comes from CopilotEngine (curves/hazards/maneuvers);
+                        // duplicated intelligence summaries stay visual/replay-only to avoid chatter.
                         replayRecorder?.let { rec ->
                             firstCurve?.let { fc -> rec.addRouteMarker(now, "INTELLIGENCE", textPt.take(120), textEn.take(120), "INFO", fc.entryOffsetMeters) }
                         }
@@ -1639,11 +1685,8 @@ class NavigationSessionManager @Inject constructor(
                 val key = "env:${generation}:${h.type}:$bucket"
                 if (!announcedEnvironmentalKeys.add(key)) continue
                 lastEnvAnnounceAtByType[h.type] = now
-                val priority = if (h.severity == "HIGH") AnnouncementPriority.IMMEDIATE_ROAD_HAZARD else AnnouncementPriority.MODERATE_CURVE
-                container.copilotEngine.enqueueExternal(
-                    AnnouncementCategory.HAZARD, priority, h.messagePt, h.messageEn, "intel:$key", now,
-                    targetOffsetMeters = h.startOffsetMeters, stage = AnnouncementStage.HAZARD,
-                )
+                // Environmental advisory text is shown in the live intelligence panel; TTS remains
+                // focused on the actual route geometry, hazards and turn-by-turn instructions.
                 replayRecorder?.let { rec ->
                     rec.addRouteMarker(
                         now, "ENVIRONMENTAL", "${h.titlePt}: ${h.messagePt.take(100)}", "${h.titleEn}: ${h.messageEn.take(100)}",
@@ -1662,11 +1705,8 @@ class NavigationSessionManager @Inject constructor(
             val suggestion = memory.firstOrNull { s -> s.confidence >= 0.45 && "memory:${generation}:${s.entryId}" !in announcedIntelligenceKeys }
             if (suggestion != null) {
                 announcedIntelligenceKeys.add("memory:${generation}:${suggestion.entryId}")
-                container.copilotEngine.enqueueExternal(
-                    AnnouncementCategory.HAZARD, AnnouncementPriority.INFO_VEHICLE_UPDATE, suggestion.textPt, suggestion.textEn,
-                    "intel:memory:${generation}:${suggestion.entryId}", now,
-                    targetOffsetMeters = progressM + suggestion.distanceAheadMeters, stage = AnnouncementStage.INFO,
-                )
+                // Local memory suggestions remain visible in the intelligence panel; they are not
+                // mixed into spoken route guidance.
             }
         }
     }
@@ -1740,6 +1780,12 @@ class NavigationSessionManager @Inject constructor(
     private suspend fun stopNavigationInternal(arrived: Boolean) {
         if (ending && !_ui.value.active) return
         ending = true
+        vehicleMoving = false
+        movingSinceMillis = null
+        stationarySinceMillis = null
+        lastMovementProgressAt = 0L
+        container.navigationActive = false
+        container.vehicleMoving = false
         // When called from the arrival finishing coroutine itself, do not cancel our own job:
         // cancellation would abort the suspend persistence of the trip, replay and learning data.
         if (!arrived) finishingJob?.cancel()

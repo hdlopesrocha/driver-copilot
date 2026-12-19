@@ -8,6 +8,7 @@ import com.roadcopilot.copilot.AnnouncementPriority
 import com.roadcopilot.copilot.AnnouncementStage
 import com.roadcopilot.copilot.CopilotEngine
 import com.roadcopilot.copilot.SpeechRequest
+import com.roadcopilot.copilot.isRouteGuidanceSpeech
 import com.roadcopilot.database.ObdConnectionEventEntity
 import com.roadcopilot.database.RoadCopilotDatabase
 import com.roadcopilot.database.TelemetrySampleEntity
@@ -186,6 +187,10 @@ class AppContainer @Inject constructor(
     @Volatile var activeVehicleId: String = "default"
     @Volatile var currentTripId: String? = null
     @Volatile var currentProgressMeters: Double = 0.0
+    /** True while a navigation session is running; TTS never speaks outside an active route. */
+    @Volatile var navigationActive: Boolean = false
+    /** True only while the vehicle is actually moving; TTS pauses automatically when stopped. */
+    @Volatile var vehicleMoving: Boolean = false
     @Volatile var onAnnouncementSpoken: ((SpeechRequest) -> Unit)? = null
     @Volatile var lastVoiceNotice: String? = null
     @Volatile var simulatorSpeedKmh: Double = 50.0
@@ -555,9 +560,23 @@ class AppContainer @Inject constructor(
         if (speakerJob?.isActive == true) return
         speakerJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
+                // Voice guidance only runs during active navigation and only while the vehicle is
+                // actually moving. At standstill nothing is dequeued, so no stale backlog builds up.
+                if (!navigationActive || !vehicleMoving) {
+                    delay(120)
+                    continue
+                }
                 val request = copilotEngine.queue.next()
                 if (request == null) {
                     delay(70)
+                    continue
+                }
+                // Only route guidance (maneuvers, curves, hazards/elevation) and critical safety
+                // alerts are spoken; gear, diagnostic and generic info chatter stays silent.
+                if (!request.isRouteGuidanceSpeech()) continue
+                // Re-check right after dequeue in case the vehicle stopped in between.
+                if (!navigationActive || !vehicleMoving) {
+                    if (!request.isStaleAt(currentProgressMeters)) copilotEngine.queue.enqueue(request)
                     continue
                 }
                 // Never speak stale guidance after the vehicle has already passed its target.
@@ -568,16 +587,32 @@ class AppContainer @Inject constructor(
                 val settings = runCatching { settingsRepository.current() }.getOrDefault(AppSettings())
                 var status: String
                 var deliveredAt: Long? = null
+                var interruptedByStop = false
                 if (!settings.voiceOutputEnabled) {
                     status = "SUPPRESSED_VOICE_DISABLED"
                 } else {
                     copilotEngine.onSpeechStarted()
+                    // Cut the utterance immediately if the vehicle stops or navigation ends.
+                    val stopWatcher = launch {
+                        while (isActive) {
+                            delay(200)
+                            if (!navigationActive || !vehicleMoving) {
+                                speechSynthesizer.stop()
+                                break
+                            }
+                        }
+                    }
                     try {
                         var result = speechSynthesizer.speak(request)
-                        // One short retry for transient audio focus or timeout issues.
-                        if (result is SpeakResult.Failed && (result.reason == "audio_focus_unavailable" || result.reason == "tts_timeout")) {
+                        // One short retry for transient audio focus or timeout issues, while still moving.
+                        if (result is SpeakResult.Failed && (result.reason == "audio_focus_unavailable" || result.reason == "tts_timeout") &&
+                            navigationActive && vehicleMoving
+                        ) {
                             delay(500)
                             result = speechSynthesizer.speak(request)
+                        }
+                        if (result is SpeakResult.Interrupted && navigationActive && !vehicleMoving) {
+                            interruptedByStop = true
                         }
                         status = when (result) {
                             is SpeakResult.Completed -> { deliveredAt = time.nowMillis(); "SPOKEN" }
@@ -592,14 +627,19 @@ class AppContainer @Inject constructor(
                             }
                         }
                     } finally {
+                        stopWatcher.cancel()
                         copilotEngine.onSpeechFinished()
                     }
+                }
+                // If the vehicle stopped mid-sentence, retry this route guidance when it moves again.
+                if (interruptedByStop && !request.isStaleAt(currentProgressMeters)) {
+                    copilotEngine.queue.enqueue(request)
                 }
                 runCatching { db.voiceDao().insert(voiceEntity(request, status, deliveredAt)) }
                 runCatching { onAnnouncementSpoken?.invoke(request) }
                 // Give real navigation guidance breathing room between utterances instead of
                 // draining the queue back-to-back.
-                delay(if (status == "SPOKEN" || status.startsWith("INTERRUPTED")) 500L else 120L)
+                delay(if (status == "SPOKEN" || status.startsWith("INTERRUPTED")) 800L else 120L)
             }
         }
     }
