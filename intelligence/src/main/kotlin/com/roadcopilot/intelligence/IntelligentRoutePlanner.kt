@@ -180,6 +180,9 @@ class IntelligentRoutePlanner {
                 RouteStrategy.ROAD -> scored.sortedWith(
                     compareBy<ScoredRoute> { it.unpavedFraction }.thenBy { it.breakdown.surfaceSafetyProxy() }.thenBy { it.estimatedDurationSeconds },
                 )
+                RouteStrategy.DIRT -> scored.sortedWith(
+                    compareByDescending<ScoredRoute> { it.unpavedFraction }.thenBy { it.estimatedDurationSeconds },
+                )
                 RouteStrategy.EASIEST -> scored.sortedWith(
                     compareByDescending<ScoredRoute> { it.breakdown.comfort + it.breakdown.safety }.thenBy { it.estimatedDurationSeconds },
                 )
@@ -476,6 +479,7 @@ class IntelligentRoutePlanner {
                     else { pt.append(" Elevação indisponível; desempate por distância."); en.append(" Elevation unavailable; tie-break by distance.") }
                 }
                 RouteStrategy.ROAD -> { pt.append(" Preferência por estradas pavimentadas (${(recommendedFinal.unpavedFraction * 100).roundToInt()}% não pavimentado)."); en.append(" Preference for paved roads (${(recommendedFinal.unpavedFraction * 100).roundToInt()}% unpaved).") }
+                RouteStrategy.DIRT -> { pt.append(" Preferência por caminhos de terra/trilhos (${(recommendedFinal.unpavedFraction * 100).roundToInt()}% não pavimentado)."); en.append(" Preference for dirt roads/tracks (${(recommendedFinal.unpavedFraction * 100).roundToInt()}% unpaved).") }
                 RouteStrategy.EASIEST -> { pt.append(" Menor dificuldade: prioridade a conforto e segurança."); en.append(" Easiest: comfort and safety prioritised.") }
                 RouteStrategy.LOWEST_CONSUMPTION -> {
                     val em = recommendedFinal.energyMetric

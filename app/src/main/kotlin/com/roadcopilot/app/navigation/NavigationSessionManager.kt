@@ -295,7 +295,7 @@ class NavigationSessionManager @Inject constructor(
                 profile = requestedProfile,
                 avoidTolls = settings.avoidTolls,
                 avoidHighways = settings.avoidHighways,
-                avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
+                avoidUnpaved = settings.avoidUnpaved,
                 rallyMode = settings.rallyMode,
                 cargoLoadKg = settings.vehicleCargoKg,
             ),
@@ -322,6 +322,48 @@ class NavigationSessionManager @Inject constructor(
         val strategy = RouteStrategy.fromKey(settings.routeStrategy)
         val supported = RoutePlanPolicy.supportedStrategies(profileOverride ?: RoutingProfile.fromKey(settings.routingProfile), vehicle)
         return if (strategy in supported) strategy else RouteStrategy.BALANCED
+    }
+
+    /**
+     * Online dirt-road routing: fetches a wide OSM corridor around the paved baseline using
+     * Overpass, builds a local graph including tracks/unpaved roads (and paths explicitly open to
+     * motor vehicles) and reruns A* in rally mode so the route actually uses dirt roads/trails.
+     */
+    private suspend fun routeDirtViaOverpassCorridor(
+        request: RouteRequest,
+        baseline: Route,
+        settings: AppSettings,
+    ): Result<RouteResponse> = withContext(container.dispatchers.default) {
+        runCatching {
+            if (!settings.onlineServicesEnabled || !isNetworkAvailable()) error("sem ligação à Internet")
+            val provider = OverpassCorridorProvider(container.httpClient, settings.endpoints, RateLimiter(1_100))
+            val corridor = withTimeoutOrNull(25_000L) {
+                runCatching {
+                    provider.dirtCorridor(
+                        baseline.geometry,
+                        radiusMeters = 200,
+                        maxPoints = 80,
+                        endpointPoints = listOf(request.origin, request.destination),
+                        endpointRadiusMeters = 500,
+                    ).getOrThrow()
+                }.getOrNull()
+            } ?: error("tempo limite ou falha ao consultar caminhos de terra no OpenStreetMap")
+            val graph = OfflineGraphBuilder.build(corridor, "Caminhos de terra OSM", container.time.nowMillis(), "overpass-dirt")
+            val hasDirt = graph.edges.any { it.roadClass == "track" || it.roadClass == "path" || it.paved == false || it.roadClass == "unclassified" }
+            if (!hasDirt) error("não há caminhos de terra mapeados perto desta rota")
+            val dirtRequest = request.copy(profile = RoutingProfile.CAR, rallyMode = true, avoidUnpaved = false)
+            val result = OfflineRouter(graph).route(dirtRequest).getOrThrow()
+            val source = "OpenStreetMap (Overpass) · caminhos de terra"
+            val primary = result.route.copy(
+                providerId = "osm-dirt", dataSource = source, rallyMode = true, avoidUnpaved = false, isOffline = false,
+            )
+            val dirtAlternatives = result.alternatives.map {
+                it.copy(providerId = "osm-dirt", dataSource = source, rallyMode = true, avoidUnpaved = false, isOffline = false)
+            }
+            // Keep the paved baseline as an explicit alternative so the user can still choose roads.
+            val alternatives = (dirtAlternatives + baseline).distinctBy { it.geometry }.take(2)
+            RouteResponse(primary = primary, alternatives = alternatives, providerId = "osm-dirt")
+        }
     }
 
     /** Builds a local routing graph from a captured OSM corridor as an offline fallback. */
@@ -368,12 +410,19 @@ class NavigationSessionManager @Inject constructor(
             vehicle.vehicleType.name == "E_SCOOTER" -> " Modo trotinete elétrica: perfil de bicicleta, sem autoestradas e sem caminhos não pavimentados."
             else -> " Modo bicicleta: perfil de bicicleta, sem autoestradas."
         }
-        val rallyNotice = if (request.rallyMode) " Rally mode: caminhos de terra preferidos." else ""
-        val rallyOnlineNotice = if (request.rallyMode) "Rally mode: o fornecedor online não garante preferência por caminhos de terra; descarregue mapas offline com trilhos." else null
+        val offlineDirtCapable = if (request.rallyMode) {
+            runCatching { container.offlineRoutingProvider.hasDirtCapableGraph() }.getOrDefault(false)
+        } else false
+        val dirtOfflineGap = request.rallyMode && offlineGraphAvailable && !offlineDirtCapable
+        val rallyNotice = if (request.rallyMode) " Caminhos de terra/trilhos (Rally)." else ""
+        val dirtOfflineGapNotice = if (dirtOfflineGap) {
+            " O mapa offline instalado é standard (sem trilhos): descarregue um pacote rally em Mapas offline para caminhos de terra sem Internet."
+        } else ""
         val strategyNotice = when (requestStrategy(settings, vehicle, profileOverride)) {
             RouteStrategy.SHORTEST_DISTANCE -> " Tipo de rota: mais curta."
             RouteStrategy.LOWEST_ELEVATION -> " Tipo de rota: menor acumulado de elevação."
             RouteStrategy.ROAD -> " Tipo de rota: estrada (preferir pavimentado)."
+            RouteStrategy.DIRT -> " Tipo de rota: caminhos de terra/trilhos (Rally)."
             RouteStrategy.EASIEST -> " Tipo de rota: caminho mais fácil."
             RouteStrategy.LOWEST_CONSUMPTION -> " Tipo de rota: menor consumo para o veículo ativo."
             RouteStrategy.NO_TOLLS -> " Tipo de rota: sem portagens."
@@ -403,9 +452,12 @@ class NavigationSessionManager @Inject constructor(
             val response = routeOffline().getOrElse { e ->
                 error("Sem ligação à Internet e não foi possível ${if (recalc) "recalcular" else "calcular"} a rota com os mapas offline: ${e.message}")
             }
-            return Triple(response, true, (if (recalc) "Rota recalculada offline com os dados disponíveis." else "Rota calculada offline com os dados descarregados.") + modeNotice + rallyNotice)
+            return Triple(response, true, (if (recalc) "Rota recalculada offline com os dados disponíveis." else "Rota calculada offline com os dados descarregados.") + modeNotice + rallyNotice + dirtOfflineGapNotice)
         }
-        val preferOffline = (settings.offlineFirst || settings.rallyMode) && offlineGraphAvailable
+        // In dirt/rally mode prefer offline data only when that graph actually contains tracks;
+        // a standard country pack would silently produce a paved-only route otherwise.
+        val preferOffline = (settings.offlineFirst || request.rallyMode) && offlineGraphAvailable &&
+            (!request.rallyMode || offlineDirtCapable)
         if (preferOffline) {
             val offlineResult = routeOffline()
             if (offlineResult.isSuccess) {
@@ -418,18 +470,30 @@ class NavigationSessionManager @Inject constructor(
         val provider = onlineProvider(settings)
         val onlineResult = provider.route(request)
         if (onlineResult.isSuccess) {
+            val baselineResponse = onlineResult.getOrThrow()
+            var finalResponse = baselineResponse
+            if (request.rallyMode) {
+                val dirtResult = routeDirtViaOverpassCorridor(request, baselineResponse.primary, settings)
+                if (dirtResult.isSuccess) {
+                    finalResponse = dirtResult.getOrThrow()
+                    notice = listOfNotNull(notice, "Rota por caminhos de terra/trilhos OSM.").joinToString(" ")
+                } else {
+                    val reason = dirtResult.exceptionOrNull()?.message ?: "sem dados de trilhos"
+                    notice = listOfNotNull(
+                        notice,
+                        "Caminhos de terra: não foi possível usar trilhos OSM ($reason); rota calculada com estradas.",
+                    ).joinToString(" ")
+                }
+            }
             if (provider.id == "osrm" && (request.avoidTolls || request.avoidHighways)) {
                 // OSRM servers that ignored `exclude` report it on the route flags; warn honestly.
-                val primary = onlineResult.getOrThrow().primary
+                val primary = finalResponse.primary
                 if ((request.avoidTolls && !primary.avoidTolls) || (request.avoidHighways && !primary.avoidHighways)) {
                     notice = listOfNotNull(notice, "O servidor de rotas não aplicou algumas preferências de exclusão (portagens/autoestradas).").joinToString(" ")
                 }
             }
-            if (rallyOnlineNotice != null) {
-                notice = listOfNotNull(notice, rallyOnlineNotice).joinToString(" ")
-            }
-            notice = listOfNotNull(notice, modeNotice.trim().takeIf { it.isNotEmpty() }).joinToString(" ")
-            return Triple(onlineResult.getOrThrow(), false, notice)
+            notice = listOfNotNull(modeNotice.trim().takeIf { it.isNotEmpty() }, notice).joinToString(" ")
+            return Triple(finalResponse, false, notice)
         }
         val onlineError = onlineResult.exceptionOrNull()
         if (offlineGraphAvailable) {
@@ -437,7 +501,7 @@ class NavigationSessionManager @Inject constructor(
             if (offlineResult.isSuccess) {
                 return Triple(
                     offlineResult.getOrThrow(), true,
-                    (if (recalc) "O serviço online falhou; rota recalculada offline." else "O serviço online falhou; rota calculada offline.") + modeNotice + rallyNotice,
+                    (if (recalc) "O serviço online falhou; rota recalculada offline." else "O serviço online falhou; rota calculada offline.") + modeNotice + rallyNotice + dirtOfflineGapNotice,
                 )
             }
         }
@@ -634,10 +698,7 @@ class NavigationSessionManager @Inject constructor(
         runCatching {
             val settings = container.settingsRepository.current()
             val vehicle = runCatching { container.activeVehicleConfig() }.getOrDefault(VehicleConfig.defaultPetrolManual())
-            val effectiveProfile = RoutePlanPolicy.effectiveProfile(
-                vehicle, profileOverride ?: RoutingProfile.fromKey(settings.routingProfile),
-            )
-            rallyModeActive = settings.rallyMode && effectiveProfile == RoutingProfile.CAR
+            rallyModeActive = routeOptions(settings, vehicle, profileOverride).rallyMode
             val result = calculateRoutes(
                 origin, destination, settings, vehicleOverride = vehicle, profileOverride = profileOverride,
             )

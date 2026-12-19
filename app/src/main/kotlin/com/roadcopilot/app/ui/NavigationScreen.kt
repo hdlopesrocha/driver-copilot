@@ -1219,7 +1219,9 @@ private fun NavigationMapHost(
                     }
                 }
             }
-            if (settings.rallyMode && MapOverlayElements.RALLY in overlayKeys) {
+            if ((settings.rallyMode || RouteStrategy.fromKey(settings.routeStrategy) == RouteStrategy.DIRT) &&
+                MapOverlayElements.RALLY in overlayKeys
+            ) {
                 MapHudSurface {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1548,7 +1550,7 @@ private fun RouteOverviewContent(
         RoutePlanOptions(
             strategy = selectedStrategy, profile = requestedProfile,
             avoidTolls = settings.avoidTolls, avoidHighways = settings.avoidHighways,
-            avoidUnpaved = if (settings.rallyMode) false else settings.avoidUnpaved,
+            avoidUnpaved = settings.avoidUnpaved,
             rallyMode = settings.rallyMode, cargoLoadKg = settings.vehicleCargoKg,
         ),
         activeVehicleConfig,
@@ -1617,7 +1619,7 @@ private fun RouteOverviewContent(
             if (normalizedOptions.avoidHighways) add("sem autoestradas")
             if (normalizedOptions.avoidTolls) add("sem portagens")
             if (normalizedOptions.avoidUnpaved) add("sem não pavimentado")
-            if (normalizedOptions.rallyMode) add("Rally mode")
+            if (normalizedOptions.rallyMode) add(if (selectedStrategy == RouteStrategy.DIRT) "caminhos de terra" else "Rally mode")
             if (normalizedOptions.cargoLoadKg > 0.0) add("carga ${formatNumber(normalizedOptions.cargoLoadKg, 0)} kg")
         }.joinToString(" · ")
         Text("Ajustado: $adjusted", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

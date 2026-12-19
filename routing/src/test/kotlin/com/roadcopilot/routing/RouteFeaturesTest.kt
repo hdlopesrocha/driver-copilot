@@ -47,6 +47,18 @@ class RouteFeaturesTest {
         assertTrue(noTolls.avoidTolls)
         assertTrue(RouteStrategy.NO_TOLLS !in RoutePlanPolicy.supportedStrategies(RoutingProfile.CAR, roadBike))
         assertTrue(RouteStrategy.NO_TOLLS in RoutePlanPolicy.supportedStrategies(RoutingProfile.CAR, golf))
+
+        // "Caminhos de terra" selects rally/dirt preference and overrides avoid-unpaved.
+        val dirt = RoutePlanPolicy.normalize(
+            RoutePlanOptions(profile = RoutingProfile.CAR, strategy = RouteStrategy.DIRT, avoidUnpaved = true, avoidHighways = true),
+            golf,
+        )
+        assertTrue(dirt.rallyMode)
+        assertFalse(dirt.avoidUnpaved)
+        assertTrue(dirt.avoidHighways)
+        assertTrue(RouteStrategy.DIRT in RoutePlanPolicy.supportedStrategies(RoutingProfile.CAR, golf))
+        assertFalse(RouteStrategy.DIRT in RoutePlanPolicy.supportedStrategies(RoutingProfile.CAR, roadBike))
+        assertFalse(RouteStrategy.DIRT in RoutePlanPolicy.supportedStrategies(RoutingProfile.FOOT, null))
     }
 
     @Test

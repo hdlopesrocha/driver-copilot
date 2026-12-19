@@ -9,6 +9,7 @@ enum class RouteStrategy(val labelPt: String, val labelEn: String, val descripti
     SHORTEST_DISTANCE("Mais curta", "Shortest", "Minimiza a distância total percorrida."),
     LOWEST_ELEVATION("Menos subida", "Least climb", "Minimiza o acumulado de elevação positiva."),
     ROAD("Estrada", "Road", "Prefere estradas pavimentadas e evita caminhos/trilhos não pavimentados."),
+    DIRT("Caminhos de terra", "Dirt roads", "Prefere trilhos, pistas e estradas não pavimentadas; pode usar caminhos de terra e estradas de acesso."),
     EASIEST("Mais fácil", "Easiest", "Prefere o percurso com menos curvas, perigos e dificuldade de condução."),
     LOWEST_CONSUMPTION("Menor consumo", "Lowest consumption", "Minimiza o consumo/energia estimado para as propriedades do veículo."),
     NO_TOLLS("Sem portagens", "No tolls", "Evita vias com portagem."),
@@ -51,6 +52,7 @@ object RoutePlanPolicy {
         var avoidTolls = options.avoidTolls || strategy == RouteStrategy.NO_TOLLS
         var avoidHighways = options.avoidHighways || strategy == RouteStrategy.NO_HIGHWAYS || bicycle
         var avoidUnpaved = options.avoidUnpaved || strategy == RouteStrategy.ROAD
+        if (strategy == RouteStrategy.DIRT) avoidUnpaved = false
         val bikeType = vehicle?.bikeType
         if (bicycle) {
             when {
@@ -60,7 +62,9 @@ object RoutePlanPolicy {
             }
             avoidHighways = true
         }
-        val rally = if (bicycle || profile == RoutingProfile.FOOT) false else options.rallyMode
+        val dirtStrategy = strategy == RouteStrategy.DIRT && !bicycle && profile != RoutingProfile.FOOT
+        val rally = if (bicycle || profile == RoutingProfile.FOOT) false else options.rallyMode || dirtStrategy
+        if (rally) avoidUnpaved = false
         return RoutePlanOptions(
             strategy = strategy,
             profile = profile,
@@ -72,12 +76,14 @@ object RoutePlanPolicy {
         )
     }
 
-    /** Strategies applicable to each vehicle/profile; bicycle mode hides the irrelevant toll option. */
+    /** Strategies applicable to each vehicle/profile; bicycle/foot hide motor-vehicle-only options. */
     fun supportedStrategies(profile: RoutingProfile, vehicle: VehicleConfig? = null): List<RouteStrategy> {
         val effective = effectiveProfile(vehicle, profile)
-        return if (effective == RoutingProfile.BICYCLE) {
-            RouteStrategy.entries.filter { it != RouteStrategy.NO_TOLLS }
-        } else RouteStrategy.entries
+        return when (effective) {
+            RoutingProfile.BICYCLE -> RouteStrategy.entries.filter { it != RouteStrategy.NO_TOLLS && it != RouteStrategy.DIRT }
+            RoutingProfile.FOOT -> RouteStrategy.entries.filter { it != RouteStrategy.DIRT }
+            RoutingProfile.CAR -> RouteStrategy.entries
+        }
     }
 
     /** Average cruising speed used for imported tracks/profiles when no provider duration exists. */

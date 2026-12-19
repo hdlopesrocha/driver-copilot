@@ -119,6 +119,13 @@ jobs:
           body: |
             Automated Android release of Road Copilot.
 
+            ## Novidades v1.3.9
+            - Novo tipo de rota **Caminhos de terra** em Rota completa e Definições (também ativado pelo Rally mode): prefere trilhos, pistas e estradas não pavimentadas em vez de circular só por estradas.
+            - Sem mapa rally offline e com Internet, a app consulta o OpenStreetMap (Overpass) numa faixa alargada à volta da rota, inclui trilhos/pistas e caminhos `path` com acesso motorizado explícito, e recalcula a rota localmente com A* em modo terra; a rota por estrada fica disponível como alternativa.
+            - Mapas offline standard (sem trilhos) deixam de forçar uma rota só pavimentada quando é pedido caminho de terra: é tentada a rota de terra online; com pacotes rally/regiões/corredores usa os trilhos offline.
+            - Caminhos só para bicicletas continuam proibidos a automóveis, mesmo em modo terra/Rally.
+            - Inclui as correções de voz da v1.3.8: TTS só com navegação ativa e veículo em movimento, focado em manobras/curvas/perigos do trajecto.
+
             ## Correções v1.3.8
             - TTS só fala com navegação ativa e veículo em movimento: para de falar quando o veículo para e nunca agenda nem marca avisos como entregues com o carro parado.
             - Voz focada no trajecto: manobras, curvas, perigos e descidas da rota passam à frente de curvas/perigos; avisos de mudança, diagnóstico, combustível, resumos de inteligência/memória e outro ruído deixam de ser falados.

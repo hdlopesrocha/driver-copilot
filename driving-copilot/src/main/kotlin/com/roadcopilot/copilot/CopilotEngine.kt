@@ -38,6 +38,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
     private var generation: Long = 0L
     private var initialized = false
     @Volatile private var speechActive = false
+    @Volatile private var lastMoving = false
     private var nextId = 1L
     private var skippedCurves: Set<String> = emptySet()
 
@@ -81,6 +82,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         route = analysis
         generation = newGeneration
         initialized = false
+        lastMoving = true
         skippedCurves = emptySet()
         curvesSorted.clear()
         curvesSorted.addAll(analysis.curves.sortedBy { it.entryOffsetMeters })
@@ -101,6 +103,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         queue.clear()
         route = null
         initialized = false
+        lastMoving = false
         curvesSorted.clear(); hazardsSorted.clear(); sequencesById.clear()
         deliveredStageKeys.clear(); announcedCurves.clear(); announcedSequenceSummaries.clear()
         completedCurves.clear(); completedSequences.clear(); announcedHazards.clear(); repeatedHazards.clear()
@@ -127,16 +130,23 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
                 .map { it.id }.toSet()
         }
         val newly = ArrayList<SpeechRequest>()
+        lastMoving = state.isMoving
         // Prune announcements whose target is already behind the vehicle before/after scheduling.
         queue.dropObsolete(progress)
+        // A stationary vehicle must stay silent: do not schedule or consume due announcements while
+        // stopped, so nothing is marked as delivered before the vehicle actually starts moving.
+        if (!state.isMoving) {
+            updateSnapshot(analysis, state, progress)
+            return newly
+        }
         // Real-time pacing: while TTS is speaking, do not generate more utterances. Once the current
         // utterance ends, the next location tick announces only the next due/nearest event, at most
-        // one new request per update.
+        // one new request per update. Route maneuvers first so turn-by-turn guidance is never
+        // starved by hazard or curve chatter, then hazards/elevation, then curves.
         if (!speechActive) {
-            // At most one new announcement per update, in safety-first order.
-            scheduleHazards(state, progress, speed, newly)
+            scheduleManeuvers(analysis, state, progress, speed, newly)
+            if (newly.isEmpty()) scheduleHazards(state, progress, speed, newly)
             if (newly.isEmpty()) scheduleCurves(analysis, state, progress, speed, newly)
-            if (newly.isEmpty()) scheduleManeuvers(analysis, state, progress, speed, newly)
         }
         queue.dropObsolete(progress)
         updateSnapshot(analysis, state, progress)
@@ -544,6 +554,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
 
     /** Schedules a gear recommendation utterance (informational priority; never pre-empts road warnings). */
     fun announceGearAdvice(voiceTextPt: String?, voiceTextEn: String?, timestampMillis: Long, key: String): SpeechRequest? {
+        if (!lastMoving) return null
         val text = CopilotMessages.gearAdviceText(voiceTextPt, voiceTextEn, policy) ?: return null
         val request = buildRequest(
             category = AnnouncementCategory.GEAR_ADVICE, priority = AnnouncementPriority.INFO_VEHICLE_UPDATE,
@@ -570,6 +581,7 @@ class CopilotEngine(initialPolicy: CopilotPolicy, private var policy: CopilotPol
         targetOffsetMeters: Double? = null,
         stage: AnnouncementStage = AnnouncementStage.INFO,
     ): SpeechRequest? {
+        if (!lastMoving) return null
         val pt = CopilotMessages.isPortuguese(policy.language)
         val text = (if (pt) textPt ?: textEn else textEn ?: textPt) ?: return null
         val request = buildRequest(

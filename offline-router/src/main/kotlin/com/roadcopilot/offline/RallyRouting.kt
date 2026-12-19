@@ -8,7 +8,7 @@ package com.roadcopilot.offline
 object RallyRouting {
     fun multiplier(paved: Boolean?, roadClass: String): Double {
         val cls = roadClass.lowercase()
-        val isDirt = paved == false || cls == "track"
+        val isDirt = paved == false || cls == "track" || cls == "path" || cls == "bridleway"
         if (isDirt) return 1.0
         return when {
             cls == "motorway" || cls == "motorway_link" || cls == "trunk" || cls == "trunk_link" -> 8.0

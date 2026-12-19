@@ -261,8 +261,8 @@ private fun EuropeMapsCard(vm: AppViewModel, regions: List<OfflineRegionEntity>,
             Text("Pacote rally com caminhos de terra e trilhos", style = MaterialTheme.typography.bodyLarge)
         }
         Text(
-            if (rallyPacks) "Os pacotes rally incluem ruas locais, estradas de serviço e trilhos (highway=track) para o Rally mode preferir caminhos de terra; ocupam bastante mais espaço e são descarregados como rally-<país>.zip."
-            else "Para o Rally mode escolher trilhos/caminhos de terra, ative a opção acima ao descarregar o mapa (ou use regiões/corredores locais, que já incluem trilhos OSM). Mapas standard continuam a preferir troços não pavimentados disponíveis.",
+            if (rallyPacks) "Os pacotes rally incluem ruas locais, estradas de serviço e trilhos (highway=track) para o Rally mode/Caminhos de terra preferir caminhos de terra mesmo sem Internet; ocupam bastante mais espaço e são descarregados como rally-<país>.zip."
+            else "Para o tipo de rota Caminhos de terra/Rally funcionar sem Internet, ative a opção acima ao descarregar o mapa (ou use regiões/corredores locais, que já incluem trilhos OSM). Com Internet e apenas mapas standard, a app tenta obter trilhos OSM (Overpass) à volta da rota; mapas standard offline não têm trilhos.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(

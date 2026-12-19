@@ -92,6 +92,28 @@ class NetworkServicesTest {
     }
 
     @Test
+    fun dirtCorridorResamplesRouteAndRejectsOverlongRoutes() = runTest {
+        val body = """{"elements":[{"type":"way","id":3001,"nodes":[1,2],"geometry":[{"lat":38.72,"lon":-9.14},{"lat":38.721,"lon":-9.139}],"tags":{"highway":"track","surface":"dirt","name":"Trilho"}}]}"""
+        val client = FakeHttpClient { _, _, _ -> HttpResult(200, body) }
+        val provider = OverpassCorridorProvider(client, endpoints, RateLimiter(0))
+        val geometry = (0..30).map { GeoMath.destination(GeoPoint(38.72, -9.14), 90.0, it * 100.0) }
+        val corridor = provider.dirtCorridor(
+            geometry,
+            radiusMeters = 200,
+            maxPoints = 20,
+            endpointPoints = listOf(geometry.first(), geometry.last()),
+            endpointRadiusMeters = 500,
+        ).getOrThrow()
+        assertEquals(1, corridor.ways.size)
+        val form = client.requests.single().third!!
+        val decoded = java.net.URLDecoder.decode(form.removePrefix("data="), "UTF-8")
+        assertTrue(decoded.contains("way(around:200,"))
+        assertTrue(decoded.contains("way(around:500,"))
+        // 3 km route with 200 m circles needs well over 20 sample points: refuse instead of returning gaps.
+        assertTrue(provider.dirtCorridor(geometry, radiusMeters = 200, maxPoints = 5).isFailure)
+    }
+
+    @Test
     fun elevationProviderBatchesCachesAndKeepsNulls() = runTest {
         var calls = 0
         val client = FakeHttpClient { _, url, _ ->

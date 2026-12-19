@@ -701,6 +701,25 @@ Room v4 migration, live weather calls, long-trip performance, hardware.
   curves, and route-guidance speech classification. Full tests and release build pass; version
   bumped to 1.3.8 (versionCode 22).
 
+### Phase 39 — Dirt roads ("Caminhos de terra") — v1.3.9
+- Added `RouteStrategy.DIRT` ("Caminhos de terra" / "Dirt roads") visible in Rota completa and
+  Settings for motor vehicles; `RoutePlanPolicy.normalize` turns it into `rallyMode = true` with
+  `avoidUnpaved = false`, while bicycle/foot profiles hide it.
+- Online dirt routing: when a dirt/rally route is requested without a track-capable offline graph,
+  `NavigationSessionManager` fetches a wide resampled OSM corridor (Overpass `around`, 200 m radius,
+  up to 80 points / ~22 km), builds a local graph including tracks/unpaved ways and `path` ways with
+  explicit motor access, and reruns A* in rally mode. The paved baseline is kept as alternative; the
+  standard-pack gap is detected via `OfflineRoutingProvider.hasDirtCapableGraph()` (manifest
+  `includesTracks`, rally source, or Overpass regions/corridors) so a standard country pack no longer
+  silently overrides dirt requests while online. Long routes online and offline-without-rally get a
+  clear notice to download a rally pack.
+- Graph/router: `OfflineGraphBuilder` maps motor-accessible `path` ways into dirt track edges while
+  bicycle-only paths remain non-car; `RallyRouting`/`OfflineRouter` treat track/path/unpaved edges as
+  dirt; `IntelligentRoutePlanner` handles DIRT ranking/summary. Added tests for DIRT policy, dirt
+  path routing and exclusion of bicycle-only paths, and Overpass dirt corridor resampling/limits.
+  Full tests and release build pass; version bumped to 1.3.9 (versionCode 23). This release also
+  contains the movement-gated route-focused TTS fix (driving-copilot engine changes committed here).
+
 ## Documentation status
 - `ROAD_COPILOT_SPECIFICATION.tex` (v1.0 + extended scope + advanced intelligence sections),
   `ADVANCED_INTELLIGENCE.tex` and 16 other subsystem `.tex` documents compile with `pdflatex` (18 total).

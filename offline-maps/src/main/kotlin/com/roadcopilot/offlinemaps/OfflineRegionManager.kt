@@ -384,6 +384,30 @@ class OfflineRoutingProvider(
         return loadMergedGraph() != null
     }
 
+    /**
+     * True when at least one usable offline graph actually contains local/track/unpaved roads
+     * (rally national pack with `includesTracks`, or Overpass-based regions/corridors that include
+     * all highway classes). Used to decide whether a dirt/rally request should prefer offline data
+     * or fall back to online OSM corridor routing.
+     */
+    suspend fun hasDirtCapableGraph(): Boolean = withContext(Dispatchers.IO) {
+        val usable = db.offlineDao().getRegions().filter {
+            (it.regionType == "NATIONAL" || it.regionType == "RECTANGLE" || it.regionType == "CORRIDOR") &&
+                it.routingDataStatus == "COMPLETED" && it.graphPath != null && File(it.graphPath!!).exists()
+        }
+        if (usable.isEmpty()) return@withContext false
+        val manager = NationalPackManager(appContext, db)
+        usable.any { region ->
+            if (region.regionType == "NATIONAL") {
+                val manifest = runCatching { manager.installedManifest(region.regionId) }.getOrNull()
+                manifest?.includesTracks == true || region.source.contains("rally", ignoreCase = true)
+            } else {
+                // Local rectangles/corridors are built from Overpass ways and include track edges.
+                true
+            }
+        }
+    }
+
     override suspend fun route(request: RouteRequest): Result<RouteResponse> = withContext(Dispatchers.Default) {
         runCatching {
             val nationals = nationalRegions()

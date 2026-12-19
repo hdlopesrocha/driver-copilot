@@ -45,7 +45,7 @@ the `gh-pages` branch:
 - Website: <https://hdlopesrocha.github.io/road-copilot/>
 - Releases and APKs: <https://github.com/hdlopesrocha/road-copilot/releases>
 - Latest signed release APK (direct): <https://github.com/hdlopesrocha/road-copilot/releases/latest/download/RoadCopilot-latest.apk>
-- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.8.apk`)
+- Versioned release APK pattern: `RoadCopilot-vX.Y.Z.apk` (for example `RoadCopilot-v1.3.9.apk`)
 
 ```bash
 cd site
@@ -86,6 +86,11 @@ and can be installed directly on Android.
   is on the route it starts from the nearest point, otherwise the route is recalculated from the GPS
   position to the destination. In `Rota completa` the origin and destination of the planned/loaded
   route can be edited (place search or current GPS for the origin) and the route is recalculated.
+  Route type **Caminhos de terra** (also triggered by Rally mode) prefers dirt tracks/unpaved roads:
+  with offline rally packs/regions it uses those track-capable graphs; online without a rally pack
+  it fetches a wide OSM corridor around the paved baseline with Overpass, builds a local graph with
+  tracks and motor-accessible `path` trails, and reruns A* in dirt/rally mode, keeping the paved
+  baseline as an explicit alternative. Bicycle-only paths are never routed by car.
 - **Conduzir (drive) mode**: full-screen 3D map (high pitch/zoom) with selectable camera behaviour:
   **GPS** (locked to live GPS, heading-up), **Norte** (locked to live GPS, north-up) or **Livre**
   (free pan, pinch zoom, two-finger rotation and two-finger tilt; touching the map in a locked mode
@@ -212,15 +217,21 @@ and can be installed directly on Android.
   data) and online services are enabled. It never duplicates an existing region whose bounds cover
   the position, requires location permission, delegates the download to WorkManager and is
   throttled/cooldown-protected to avoid repeated attempts; status is shown in *Mapas offline*.
-- **Rally mode**: user setting (Settings → Navegação e encaminhamento, with a persistent badge and
-  safety disclaimer on the Navigation screen) that makes the offline car A* routers in
-  `OfflineRouter`/`CompactNationalRouter` prefer dirt/unpaved tracks: unpaved/track edges keep normal
-  travel time while paved roads are penalised (motorway/trunk ×8, primary/secondary/links ×5,
-  tertiary ×3.5, local paved ×2.5), `avoidUnpaved` is ignored, offline graphs are preferred even when
-  online services are enabled, route-ranking recommendation is skipped, and the choice is stored in
-  offline route snapshots. Rally packs built with `--include-tracks` add local/service/track roads to
-  the compact graph and basemap; online providers do not guarantee track preference and the UI warns
-  so when no offline graph is available.
+- **Caminhos de terra / Rally mode**: the route type **Caminhos de terra** in `Rota completa`/Settings
+  (and the persistent **Rally mode** setting with badge and safety disclaimer on Navigation) makes
+  the car A* routers in `OfflineRouter`/`CompactNationalRouter` prefer dirt/unpaved tracks: unpaved/
+  track edges keep normal travel time while paved roads are penalised (motorway/trunk ×8,
+  primary/secondary/links ×5, tertiary ×3.5, local paved ×2.5), `avoidUnpaved` is ignored,
+  route-ranking recommendation is skipped, and the choice is stored in offline route snapshots.
+  Rally packs built with `--include-tracks` add local/service/track roads to the compact graph and
+  basemap; regions/corridors already include tracks. When a dirt route is requested online without a
+  track-capable offline graph, the app queries Overpass for a wider OSM corridor around the route,
+  builds a local graph (tracks, unpaved roads and `path` ways explicitly open to motor vehicles) and
+  reroutes in rally mode, keeping the paved baseline as an alternative. Standard offline packs are
+  detected as lacking tracks, so they no longer silently override a dirt request while online; without
+  Internet the user is told to download a rally pack. Very long dirt routes (>~22 km) online need a
+  rally offline pack because the Overpass corridor is capped; bicycle-only paths remain forbidden to
+  cars.
 - **Android Auto**: official Car App Library `NavigationTemplate`, `SurfaceCallback` schematic map from
   real route geometry, `NavigationManager` trip/navigation lifecycle, in-context alerts, shared TTS.
 - **Advanced intelligence (`intelligence` + Inteligência UI screen)**:

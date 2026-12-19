@@ -2,6 +2,7 @@ package com.roadcopilot.network
 
 import com.roadcopilot.geo.BoundingBox
 import com.roadcopilot.geo.GeoPoint
+import com.roadcopilot.geo.Polyline
 import com.roadcopilot.geo.RouteCorridor
 import com.roadcopilot.hazard.OsmCorridor
 import com.roadcopilot.hazard.OsmNode
@@ -147,8 +148,67 @@ class OverpassCorridorProvider(
         }
     }
 
-    internal fun buildQuery(points: List<GeoPoint>, radiusMeters: Int): String {
-        val around = RouteCorridor.overpassPolyline(points, maxPolylinePoints).joinToString(",") {
+    /**
+     * Fetches a wider corridor around a route specifically to find dirt tracks/paths for
+     * "Caminhos de terra" planning. Points are resampled so consecutive `around` circles overlap
+     * even on curved routes; long routes are rejected with a clear message instead of silently
+     * returning a tiny incomplete graph (offline rally packs cover long distances).
+     */
+    suspend fun dirtCorridor(
+        routeGeometry: List<GeoPoint>,
+        radiusMeters: Int = 200,
+        maxPoints: Int = 80,
+        endpointPoints: List<GeoPoint> = emptyList(),
+        endpointRadiusMeters: Int = 500,
+    ): Result<OsmCorridor> = runCatching {
+        if (routeGeometry.isEmpty()) return@runCatching OsmCorridor(emptyList(), emptyList(), "overpass")
+        val total = Polyline.lengthMeters(routeGeometry)
+        val radius = radiusMeters.coerceIn(50, 400)
+        val spacing = (radius * 1.4).coerceAtLeast(80.0)
+        val maxCoverage = spacing * (maxPoints - 1)
+        if (total > maxCoverage) {
+            error("rota demasiado longa para buscar caminhos de terra online (${(total / 1000.0).toInt()} km > ${(maxCoverage / 1000.0).toInt()} km); descarregue um mapa rally em Mapas offline")
+        }
+        val count = ((total / spacing).toInt() + 2).coerceIn(2, maxPoints)
+        val points = List(count) { i -> Polyline.pointAt(routeGeometry, total * i / (count - 1)) }
+        rateLimiter.acquire()
+        val query = buildDirtQuery(points, radius, maxPoints, endpointPoints, endpointRadiusMeters)
+        val result = client.execute(
+            "POST",
+            endpoints.overpassBaseUrl,
+            body = "data=" + URLEncoder.encode(query, "UTF-8"),
+            headers = mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+        ).getOrThrow()
+        if (!result.isSuccessful) error("Overpass HTTP ${result.code}")
+        parseCorridor(result.body)
+    }
+
+    private fun buildDirtQuery(
+        points: List<GeoPoint>,
+        radiusMeters: Int,
+        maxPoints: Int,
+        endpointPoints: List<GeoPoint>,
+        endpointRadiusMeters: Int,
+    ): String {
+        val around = RouteCorridor.overpassPolyline(points, maxPoints).joinToString(",") {
+            String.format(Locale.US, "%.5f,%.5f", it.latitude, it.longitude)
+        }
+        val areas = ArrayList<String>()
+        areas.add("around:$radiusMeters,$around")
+        val endpoints = endpointPoints.take(4)
+        if (endpoints.isNotEmpty()) {
+            val endpointArea = endpoints.joinToString(",") {
+                String.format(Locale.US, "%.5f,%.5f", it.latitude, it.longitude)
+            }
+            areas.add("around:${endpointRadiusMeters.coerceIn(50, 1000)},$endpointArea")
+        }
+        return "[out:json][timeout:60];(" +
+            areas.joinToString("") { area -> "way($area)[\"highway\"];" } +
+            ");out body geom;"
+    }
+
+    internal fun buildQuery(points: List<GeoPoint>, radiusMeters: Int, maxPoints: Int = maxPolylinePoints): String {
+        val around = RouteCorridor.overpassPolyline(points, maxPoints).joinToString(",") {
             String.format(Locale.US, "%.5f,%.5f", it.latitude, it.longitude)
         }
         val area = "around:$radiusMeters,$around"

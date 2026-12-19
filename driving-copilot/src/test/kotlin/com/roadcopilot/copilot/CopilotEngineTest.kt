@@ -717,4 +717,81 @@ class CopilotEngineTest {
         assertEquals(1, queue.dropObsolete(530.0).size)
         assertEquals(0, queue.size())
     }
+
+    // ------------------------------------------------------------------ movement gating & route-focused speech
+
+    @Test
+    fun stationaryVehicleNeverSchedulesOrDeliversRouteGuidanceUntilMoving() {
+        val c = curve("c-stat", 120.0, 180.0, CurveCategory.SHARP, CurveDirection.RIGHT, 65.0)
+        val h = hazard("h-stat", HazardType.NARROW_BRIDGE, HazardSeverity.HIGH, 90.0)
+        val maneuvers = listOf(
+            maneuver(0, ManeuverType.DEPART, ManeuverModifier.STRAIGHT, "Siga pela Rua A", 0.0, 40.0, "Rua A"),
+            maneuver(1, ManeuverType.TURN, ManeuverModifier.RIGHT, "Vire à direita na Rua B", 200.0, 300.0, "Rua B"),
+        )
+        val engine = CopilotEngine(policy(normal))
+        engine.onRoute(analysis(total = 400.0, curves = listOf(c), hazards = listOf(h), maneuvers = maneuvers), 1L)
+        var t = 1_000L
+        repeat(20) {
+            val out = engine.onVehicleState(CopilotVehicleState(t, 0.0, 0.0, isMoving = false))
+            assertTrue("stationary tick scheduled ${out.map { r -> r.text }}", out.isEmpty())
+            assertEquals("queue must stay empty while stationary", 0, engine.queue.size())
+            // Even a noisy speed reading is ignored when the app's confirmed movement state is false.
+            assertTrue(engine.onVehicleState(CopilotVehicleState(t, 0.0, 15.0, isMoving = false)).isEmpty())
+            t += 1_000L
+        }
+        assertFalse(engine.hasAnnouncedCurve("c-stat"))
+        assertNull(engine.snapshot.value.lastAnnouncementText)
+        assertEquals("c-stat", engine.snapshot.value.nextCurve?.curveId)
+        // External/gear chatter is rejected while stopped.
+        assertNull(engine.enqueueExternal(AnnouncementCategory.GEAR_ADVICE, AnnouncementPriority.INFO_VEHICLE_UPDATE, "Mude", "Shift", "k1", t))
+        assertNull(engine.announceGearAdvice("Mude", "Shift", t, "k2"))
+        // Once really moving, route guidance starts with route-relevant content.
+        val moving = engine.onVehicleState(CopilotVehicleState(t + 1_000L, 10.0, 15.0, isMoving = true))
+        assertTrue(moving.isNotEmpty())
+        assertEquals(1, moving.size)
+        assertTrue(moving.first().isRouteGuidanceSpeech())
+        assertTrue(moving.first().text.isNotBlank())
+    }
+
+    @Test
+    fun routeManeuversAreScheduledBeforeCurveChatterWhenBothAreDue() {
+        val c = curve("c-dense", 350.0, 420.0, CurveCategory.MODERATE, CurveDirection.RIGHT, 140.0)
+        val maneuvers = listOf(
+            maneuver(1, ManeuverType.TURN, ManeuverModifier.RIGHT, "Vire à direita na Rua B", 350.0, 430.0, "Rua B"),
+        )
+        val engine = CopilotEngine(policy(normal))
+        engine.onRoute(analysis(total = 600.0, curves = listOf(c), maneuvers = maneuvers), 1L)
+        // At 200 m and 15 m/s the turn (150 m ahead) and curve are both due at the same tick.
+        val out = engine.onVehicleState(CopilotVehicleState(1_000L, 200.0, 15.0))
+        assertEquals(1, out.size)
+        assertEquals(AnnouncementCategory.NAVIGATION, out[0].category)
+        assertEquals(SpeechTargetType.MANEUVER, out[0].targetType)
+        assertTrue(out[0].text.contains("vire à direita na Rua B"))
+        // The curve is not lost; it is emitted on the next update after speech ends.
+        engine.onSpeechStarted()
+        engine.onSpeechFinished()
+        val next = engine.onVehicleState(CopilotVehicleState(2_000L, 205.0, 15.0))
+        assertTrue(next.isNotEmpty())
+        assertEquals(AnnouncementCategory.CURVE, next.first().category)
+        assertEquals("c-dense", next.first().curveId)
+    }
+
+    @Test
+    fun onlyRouteGuidanceAndCriticalSafetySpeechAreSpoken() {
+        fun request(category: AnnouncementCategory, priority: AnnouncementPriority) = SpeechRequest(
+            id = 1L, routeGeneration = 1L, category = category, priority = priority, stage = AnnouncementStage.INFO,
+            targetType = SpeechTargetType.INFO, targetId = "x", text = "x", language = "pt-PT", speechRate = 1f,
+            voiceName = null, createdAtMillis = 0L,
+        )
+        assertTrue(request(AnnouncementCategory.NAVIGATION, AnnouncementPriority.NAVIGATION_MANEUVER).isRouteGuidanceSpeech())
+        assertTrue(request(AnnouncementCategory.CURVE, AnnouncementPriority.MODERATE_CURVE).isRouteGuidanceSpeech())
+        assertTrue(request(AnnouncementCategory.HAZARD, AnnouncementPriority.IMMEDIATE_ROAD_HAZARD).isRouteGuidanceSpeech())
+        assertTrue(request(AnnouncementCategory.ELEVATION, AnnouncementPriority.MODERATE_CURVE).isRouteGuidanceSpeech())
+        assertTrue(request(AnnouncementCategory.VEHICLE_WARNING, AnnouncementPriority.CRITICAL_VEHICLE_SAFETY).isRouteGuidanceSpeech())
+        assertFalse(request(AnnouncementCategory.VEHICLE_WARNING, AnnouncementPriority.NAVIGATION_MANEUVER).isRouteGuidanceSpeech())
+        assertFalse(request(AnnouncementCategory.GEAR_ADVICE, AnnouncementPriority.INFO_VEHICLE_UPDATE).isRouteGuidanceSpeech())
+        assertFalse(request(AnnouncementCategory.FUEL_WARNING, AnnouncementPriority.INFO_VEHICLE_UPDATE).isRouteGuidanceSpeech())
+        assertFalse(request(AnnouncementCategory.DIAGNOSTIC, AnnouncementPriority.CRITICAL_VEHICLE_SAFETY).isRouteGuidanceSpeech())
+        assertFalse(request(AnnouncementCategory.TRIP_INFO, AnnouncementPriority.INFO_VEHICLE_UPDATE).isRouteGuidanceSpeech())
+    }
 }

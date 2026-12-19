@@ -216,6 +216,29 @@ class OfflineRouterTest {
     }
 
     @Test
+    fun rallyModeUsesDirtPathOpenToMotorVehiclesButNeverBicycleOnlyPaths() {
+        val ways = listOf(
+            way(20, listOf(1, 2), listOf(0.0 to 0.0, 0.0 to 260.0),
+                "highway" to "primary", "surface" to "asphalt", "name" to "Estrada pavimentada", "maxspeed" to "50"),
+            way(21, listOf(1, 3, 2), listOf(0.0 to 0.0, -60.0 to 120.0, 0.0 to 260.0),
+                "highway" to "path", "surface" to "dirt", "name" to "Trilho motorizado", "motor_vehicle" to "yes"),
+            // No motor access: must stay available to bicycles but never to cars, even in rally mode.
+            way(22, listOf(1, 4, 2), listOf(0.0 to 0.0, 80.0 to 130.0, 0.0 to 260.0),
+                "highway" to "path", "surface" to "dirt", "name" to "Trilho só bicicletas"),
+        )
+        val graph = OfflineGraphBuilder.build(OsmCorridor(ways), "dirt-paths")
+        assertTrue(graph.edges.any { it.roadClass == "track" && it.name == "Trilho motorizado" })
+        assertTrue(graph.edges.any { it.roadClass == "path" && it.name == "Trilho só bicicletas" })
+        val router = OfflineRouter(graph)
+        val normal = router.route(routeRequest(0.0 to 0.0, 0.0 to 260.0)).getOrThrow().route
+        assertEquals("Estrada pavimentada", normal.steps.first().roadName)
+        val rally = router.route(routeRequest(0.0 to 0.0, 0.0 to 260.0, rallyMode = true)).getOrThrow().route
+        assertTrue(rally.rallyMode)
+        assertTrue("Expected motorised dirt path, got ${rally.steps.map { it.roadName }}", rally.steps.any { it.roadName == "Trilho motorizado" })
+        assertTrue("Bicycle-only path must never be used by car rally mode", rally.steps.none { it.roadName == "Trilho só bicicletas" })
+    }
+
+    @Test
     fun corridorGraphReroutesFromOffRouteSideStreetBackToDestination() {
         // Graph built from an active/saved route's OSM corridor: main road plus a side street where
         // the driver deviated. Local A* must be able to leave the side street and rejoin the route.

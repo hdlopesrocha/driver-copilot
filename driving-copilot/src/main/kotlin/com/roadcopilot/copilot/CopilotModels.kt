@@ -144,6 +144,12 @@ class AnnouncementQueue {
     fun pendingForTest(): List<SpeechRequest> = items.sortedWith(comparator)
 }
 
+/** Speed at which spoken guidance is allowed to start (about 3 km/h). */
+const val COPILOT_MOVING_SPEED_MPS = 3.0 / 3.6
+
+/** Speed below which the vehicle is considered stopped for guidance gating (about 1 km/h). */
+const val COPILOT_STOPPED_SPEED_MPS = 1.0 / 3.6
+
 data class CopilotVehicleState(
     val timestampMillis: Long,
     val progressMeters: Double,
@@ -152,7 +158,21 @@ data class CopilotVehicleState(
     val speedSourceLabel: String? = null,
     val gpsAccuracyMeters: Double? = null,
     val insideCurveId: String? = null,
+    /** Whether the vehicle is actually in motion; route guidance is never scheduled while stopped. */
+    val isMoving: Boolean = speedMps.isFinite() && speedMps >= COPILOT_MOVING_SPEED_MPS,
 )
+
+/**
+ * True for spoken content tied to the active route (maneuvers, curves, road hazards/elevation) and
+ * for critical vehicle-safety alerts. Gear advice, informational, fuel and diagnostic chatter is
+ * deliberately excluded so the voice stays focused on the trajectory.
+ */
+fun SpeechRequest.isRouteGuidanceSpeech(): Boolean = when (category) {
+    AnnouncementCategory.NAVIGATION, AnnouncementCategory.CURVE,
+    AnnouncementCategory.HAZARD, AnnouncementCategory.ELEVATION -> true
+    AnnouncementCategory.VEHICLE_WARNING -> priority == AnnouncementPriority.CRITICAL_VEHICLE_SAFETY
+    else -> false
+}
 
 data class NextCurveUi(
     val curveId: String,

@@ -76,10 +76,13 @@ object OfflineGraphBuilder {
         "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "service",
         "living_street", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "road", "track",
     )
+    private val dirtPathHighways = setOf("path")
+    private val explicitAccessValues = setOf("yes", "designated", "permissive", "destination")
     private val defaultSpeeds = mapOf(
         "motorway" to 110.0, "motorway_link" to 70.0, "trunk" to 90.0, "trunk_link" to 60.0, "primary" to 80.0,
         "primary_link" to 50.0, "secondary" to 70.0, "secondary_link" to 45.0, "tertiary" to 60.0, "tertiary_link" to 40.0,
-        "unclassified" to 50.0, "residential" to 30.0, "living_street" to 20.0, "service" to 20.0, "road" to 40.0, "track" to 20.0,
+        "unclassified" to 50.0, "residential" to 30.0, "living_street" to 20.0, "service" to 20.0, "road" to 40.0,
+        "track" to 20.0, "path" to 15.0,
     )
     private val noAccessValues = setOf("no", "private")
 
@@ -88,6 +91,21 @@ object OfflineGraphBuilder {
     private val bicycleHighways = bicycleSharedHighways + bicycleOnlyHighways
 
     fun isCarGraphClass(roadClass: String): Boolean = roadClass.lowercase(Locale.ROOT) in drivableHighways
+
+    /** Footpaths/trails explicitly open to motor vehicles; routed only in dirt/rally mode. */
+    fun isDirtPathClass(roadClass: String): Boolean = roadClass.lowercase(Locale.ROOT) in dirtPathHighways
+
+    fun isDirtPathAccessibleForCar(attrs: RoadAttributes, tags: Map<String, String>): Boolean {
+        val highway = attrs.highwayClass?.lowercase(Locale.ROOT) ?: return false
+        if (highway !in dirtPathHighways || attrs.construction) return false
+        val motor = (tags["motorcar"] ?: tags["motor_vehicle"] ?: tags["vehicle"])?.lowercase(Locale.ROOT)
+        val access = tags["access"]?.lowercase(Locale.ROOT)
+        return when {
+            motor != null -> motor in explicitAccessValues
+            access != null && access in noAccessValues -> false
+            else -> access != null && access in explicitAccessValues
+        }
+    }
 
     fun isBicycleGraphClass(roadClass: String): Boolean = roadClass.lowercase(Locale.ROOT) in bicycleHighways
 
@@ -137,7 +155,7 @@ object OfflineGraphBuilder {
 
         for (way in corridor.ways.sortedBy { it.id }) {
             val attrs = OsmTagExtractor.attributes(way.tags)
-            val carAccess = isDrivableForCar(attrs, way.tags.values)
+            val carAccess = isDrivableForCar(attrs, way.tags.values) || isDirtPathAccessibleForCar(attrs, way.tags.values)
             val bicycleAccess = isBicycleAccessible(attrs, way.tags.values)
             if (!carAccess && !bicycleAccess) continue
             if (way.points.size < 2) continue
@@ -160,7 +178,10 @@ object OfflineGraphBuilder {
             }
             val speed = speedKmhFor(attrs)
             val name = attrs.name
-            val roadClass = attrs.highwayClass ?: "road"
+            val highwayClass = attrs.highwayClass?.lowercase(Locale.ROOT)
+            // A footpath explicitly open to motor vehicles is a drivable dirt track in the car graph.
+            val roadClass = if (highwayClass == "path" && isDirtPathAccessibleForCar(attrs, way.tags.values)) "track"
+            else attrs.highwayClass ?: "road"
             for (i in 0 until way.points.size - 1) {
                 val a = nodeIds[i]; val b = nodeIds[i + 1]
                 if (a == b) continue
